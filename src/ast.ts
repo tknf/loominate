@@ -1,0 +1,118 @@
+/** Position in a template. Lines and columns are 1-based. */
+export type Loc = { readonly line: number; readonly column: number };
+
+export type Expr =
+  | { readonly kind: "path"; readonly segments: readonly string[]; readonly loc: Loc }
+  | {
+      readonly kind: "literal";
+      readonly value: Literal;
+      readonly loc: Loc;
+    }
+  | { readonly kind: "not"; readonly operand: Expr; readonly loc: Loc }
+  | {
+      readonly kind: "binary";
+      readonly op: BinaryOp;
+      readonly left: Expr;
+      readonly right: Expr;
+      readonly loc: Loc;
+    }
+  | {
+      /** `input | name(arg, ...)`. Arguments must be literals. */
+      readonly kind: "filter";
+      readonly input: Expr;
+      readonly name: string;
+      readonly args: readonly Literal[];
+      readonly loc: Loc;
+    }
+  | {
+      /** Literal integer range (`1..5`), allowed only as the list of `each`. */
+      readonly kind: "range";
+      readonly from: number;
+      readonly to: number;
+      readonly loc: Loc;
+    };
+
+export type Literal = string | number | boolean | null;
+
+/** The structure node types of the data (`object`, `array`), table (`row`), and text (`line`) forms. */
+export type StructType = "object" | "array" | "row" | "line";
+
+/** The base form of an output format. It defines the structure nodes a template can write. */
+export type BaseForm = "tree" | "data" | "table" | "text";
+
+export type BinaryOp = "==" | "!=" | "<" | "<=" | ">" | ">=" | "??" | "and" | "or";
+
+export type AttrValue =
+  | { readonly kind: "static"; readonly value: string }
+  | { readonly kind: "expr"; readonly expr: Expr };
+
+export type Attr = { readonly name: string; readonly value: AttrValue; readonly loc: Loc };
+
+/**
+ * AST shared by the four syntaxes.
+ * Elements whose tag starts with an uppercase letter represent component placements.
+ * A `template` element renders only its children.
+ */
+export type Node =
+  | {
+      readonly kind: "element";
+      readonly tag: string;
+      readonly attrs: readonly Attr[];
+      readonly children: readonly Node[];
+      readonly loc: Loc;
+    }
+  | { readonly kind: "text"; readonly value: string; readonly loc: Loc }
+  | { readonly kind: "output"; readonly expr: Expr; readonly loc: Loc }
+  | {
+      readonly kind: "if";
+      readonly test: Expr;
+      /** True for branches written as `else if`. Counted at the same nesting level as `if`. */
+      readonly elseIf?: boolean;
+      readonly consequent: readonly Node[];
+      readonly alternate: readonly Node[];
+      readonly loc: Loc;
+    }
+  | {
+      readonly kind: "each";
+      readonly list: Expr;
+      readonly item: string;
+      readonly body: readonly Node[];
+      /** Content rendered when the list is empty. */
+      readonly alternate: readonly Node[];
+      readonly loc: Loc;
+    }
+  | {
+      /** A structure node of the data, table, and text forms: `object { }`, `array { }`, `row { }`, `line { }`. */
+      readonly kind: "struct";
+      readonly type: StructType;
+      readonly children: readonly Node[];
+      readonly loc: Loc;
+    }
+  | {
+      /** A `"key": value` member of `object { }`. The value is an output, a string, or a structure. */
+      readonly kind: "entry";
+      readonly key: string;
+      readonly value: Node;
+      readonly loc: Loc;
+    }
+  | {
+      readonly kind: "component";
+      readonly name: string;
+      readonly props: readonly string[];
+      /** Maximum self-placement depth. Components without a depth cannot recurse. */
+      readonly depth: number | undefined;
+      readonly body: readonly Node[];
+      readonly loc: Loc;
+    };
+
+/** Diagnostic returned by the parser and checker. */
+export type Diagnostic = {
+  readonly code: string;
+  readonly message: string;
+  readonly loc: Loc;
+};
+
+export type ParseResult = {
+  readonly nodes: readonly Node[];
+  readonly diagnostics: readonly Diagnostic[];
+};

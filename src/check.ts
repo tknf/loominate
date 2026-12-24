@@ -1,0 +1,1264 @@
+import type { Attr, Diagnostic, Expr, Loc, Node } from "./ast.ts";
+import { isComponentTag } from "./html.ts";
+import { BUILTIN_FILTERS, toFilterDefinition, type PlatformFilter } from "./filters.ts";
+import { coalesceOperands } from "./expr.ts";
+import { guardsOf, narrowVariants } from "./guards.ts";
+import { compile } from "./compile.ts";
+import { BUILTIN_FORMATS, HTML_FORMAT, resolveFormat, type OutputFormat } from "./formats.ts";
+import { checkStructure } from "./structure.ts";
+import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
+import { ownValue } from "./own.ts";
+import {
+  CSS_URL_ATTRIBUTES,
+  EXTERNAL_URL,
+  SAFE_URL,
+  URL_ATTRIBUTES,
+  URL_LIST_ATTRIBUTES,
+  isSafeCssValue,
+  urlParts,
+} from "./url.ts";
+import {
+  closestName,
+  LOOP_SCHEMA,
+  validateSchema,
+  literalSchema,
+  STRING_SCHEMA,
+  createTypeKey,
+  describe,
+  extendDescribed,
+  isHtml,
+  isUri,
+  linkSchema,
+  schemaStructureError,
+  assignableTo,
+  sameType,
+  withNull,
+  type Described,
+  type JsonSchema,
+  type TypedValue,
+} from "./schema.ts";
+
+/** Definition of a platform component. */
+export type PlatformComponent = { readonly props: readonly string[] };
+
+export type CheckOptions = {
+  /** Data schema for this view kind. */
+  readonly schema: JsonSchema;
+  /** Names of top-level fields common to all views and accessible from components. */
+  readonly common: readonly string[];
+  readonly platformComponents: Readonly<Record<string, PlatformComponent>>;
+  /** Platform components that must be placed in this view kind. */
+  readonly requiredComponents: readonly string[];
+  /** Filters registered by the platform. */
+  readonly filters?: Readonly<Record<string, PlatformFilter>>;
+  /** Message keys. When provided, keys passed to the `t` filter are validated against this list. */
+  readonly messageKeys?: readonly string[];
+  /** Limits enforced during checking. Omitted limits fall back to defaults. */
+  readonly limits?: Partial<Pick<Limits, "ops" | "depth" | "nodes">>;
+  /** The name of the output format. Defaults to `"html"`. */
+  readonly format?: string;
+  /** Formats the platform registers, in addition to the built-in ones. */
+  readonly formats?: Readonly<Record<string, OutputFormat>>;
+};
+
+/** Output position. Each position permits a different set of types. */
+type Position = "test" | "text" | "attr" | "url" | "list" | "prop" | "data";
+
+/** Expression type paired with the key used for null narrowing. */
+type Resolved = Described & { readonly key: string };
+
+type Binding = {
+  readonly id: string;
+  readonly schema: JsonSchema;
+  /** True for `loop` inside `each`. `loop` only allows property access and cannot be passed as a value. */
+  readonly loop?: boolean;
+};
+type Scope = ReadonlyMap<string, Binding>;
+
+/** Component currently being checked and its prop types, used for recursion checks. */
+type StackEntry = {
+  readonly name: string;
+  readonly props: ReadonlyMap<string, TypedValue>;
+  /** True when checking an unplaced component body with unknown prop types. */
+  readonly unplaced?: boolean;
+};
+
+/**
+ * Facts learned from conditions: keys known to be non-null and `key=value` equalities.
+ */
+type Guards = ReadonlySet<string>;
+
+const FORBIDDEN_ELEMENTS = new Set([
+  "script",
+  "style",
+  "iframe",
+  "frame",
+  "object",
+  "embed",
+  "base",
+  "form",
+  "link",
+  "meta",
+  "frameset",
+  "applet",
+  "portal",
+  "fencedframe",
+]);
+/** CSS attributes whose `url()` values are validated (see `CSS_URL_ATTRIBUTES` in `url.ts`). */
+/** Attributes forbidden in templates because they execute scripts or set inline styles. */
+const isForbiddenAttribute = (name: string): boolean =>
+  name === "style" || name.startsWith("on") || name === "srcdoc";
+
+/**
+ * Attributes whose URL the browser fetches before display or interaction. `href` fetches
+ * on elements other than `a` and `area` (e.g. SVG `image`, `use`, `feImage`), so it is
+ * checked by `isResourceAttribute`.
+ */
+const RESOURCE_ATTRIBUTES = new Set([
+  "src",
+  "srcset",
+  "poster",
+  "data",
+  "action",
+  "formaction",
+  "background",
+  "ping",
+  "manifest",
+  "codebase",
+  "archive",
+  "icon",
+  "attributionsrc",
+]);
+const LINK_ELEMENTS = new Set(["a", "area"]);
+const isResourceAttribute = (tag: string, name: string): boolean =>
+  RESOURCE_ATTRIBUTES.has(name) ||
+  ((name === "href" || name === "xlink:href") && !LINK_ELEMENTS.has(tag));
+
+const NUMBER_SCHEMA: JsonSchema = { type: "number", description: "number" };
+const BOOLEAN_SCHEMA: JsonSchema = { type: "boolean", description: "boolean" };
+const COMPARE_OPS = new Set(["<", "<=", ">", ">="]);
+const SCALAR_KINDS = new Set(["string", "number", "boolean"]);
+
+/**
+ * Checks a template AST against the data schema and platform options without rendering.
+ */
+export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic[] => {
+  const diagnostics: Diagnostic[] = [];
+  const report = (code: string, message: string, loc: Loc): void => {
+    diagnostics.push({ code, message, loc });
+  };
+  // Skip template checking for malformed or overly nested schemas to avoid exceptions or stack overflows.
+  const formatName = options.format ?? HTML_FORMAT.name;
+  const format = resolveFormat(formatName, options.formats);
+  if (format === undefined) {
+    return [
+      {
+        code: "format/unknown",
+        message: `unknown output format: ${formatName}`,
+        loc: { line: 1, column: 1 },
+      },
+    ];
+  }
+  const isHtmlFormat = format === BUILTIN_FORMATS.html;
+  const outputPosition: Position = format.base === "data" ? "data" : "text";
+  const allowedElements =
+    format.base === "tree" && format.elements !== undefined ? new Set(format.elements) : undefined;
+  const voidElements = new Set(format.base === "tree" ? format.voidElements : []);
+  const structureError = schemaStructureError(options.schema);
+  if (structureError !== undefined) return [structureError];
+  const linkedSchema = linkSchema(options.schema);
+  // Validate schema bounds first because later checks rely on them (e.g. maxItems).
+  diagnostics.push(...validateSchema(linkedSchema));
+  const rootProps = linkedSchema.properties ?? {};
+  const rootScope = new Map<string, Binding>();
+  for (const [name, schema] of Object.entries(rootProps)) rootScope.set(name, { id: name, schema });
+  const commonScope = new Map<string, Binding>();
+  for (const name of options.common) {
+    const schema = ownValue(rootProps, name);
+    if (schema !== undefined) commonScope.set(name, { id: name, schema });
+  }
+
+  const definedComponents = new Map<string, Extract<Node, { kind: "component" }>>();
+  for (const node of nodes) {
+    if (node.kind !== "component") continue;
+    if (!/^[A-Z][A-Za-z0-9]*$/.test(node.name)) {
+      report(
+        "syntax/component",
+        `component name \`${node.name}\` must be alphanumeric starting with an uppercase letter`,
+        node.loc,
+      );
+    }
+    const propNames = new Set<string>();
+    for (const prop of node.props) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(prop)) {
+        report(
+          "syntax/component",
+          `prop name \`${prop}\` must be alphanumeric starting with a letter or \`_\`, separated by commas`,
+          node.loc,
+        );
+      } else if (propNames.has(prop)) {
+        report("component/duplicate-prop", `duplicate prop \`${prop}\``, node.loc);
+      }
+      propNames.add(prop);
+    }
+    if (
+      definedComponents.has(node.name) ||
+      ownValue(options.platformComponents, node.name) !== undefined
+    ) {
+      report("component/duplicate", `duplicate component ${node.name}`, node.loc);
+    }
+    definedComponents.set(node.name, node);
+  }
+  const used = new Set<string>();
+  let nextId = 0;
+  /**
+   * Prop-type combinations already checked for each component body. Since checking depends
+   * only on prop types, skipping duplicates prevents exponential blowup with nested placements.
+   */
+  const walkedComponents = new Set<string>();
+  let instantiated = 0;
+  let instantiationReported = false;
+  const sizes = new Map<string, number>();
+  /**
+   * Cost of checking a component body once: count of body nodes, attributes, expression
+   * values/operators/filters, plus the number of props.
+   */
+  const sizeOf = (definition: Extract<Node, { kind: "component" }>): number => {
+    const known = sizes.get(definition.name);
+    if (known !== undefined) return known;
+    const count = (list: readonly Node[]): number =>
+      list.reduce(
+        (sum, node) =>
+          sum +
+          1 +
+          (node.kind === "element"
+            ? node.attrs.reduce(
+                (n, a) => n + 1 + (a.value.kind === "expr" ? exprSize(a.value.expr) : 0),
+                0,
+              ) + count(node.children)
+            : node.kind === "if"
+              ? exprSize(node.test) + count(node.consequent) + count(node.alternate)
+              : node.kind === "each"
+                ? exprSize(node.list) + count(node.body) + count(node.alternate)
+                : node.kind === "output"
+                  ? exprSize(node.expr)
+                  : node.kind === "struct"
+                    ? count(node.children)
+                    : node.kind === "entry"
+                      ? count([node.value])
+                      : 0),
+        0,
+      );
+    const size = definition.props.length + count(definition.body);
+    sizes.set(definition.name, size);
+    return size;
+  };
+  /** Names of components whose body has been checked. Unplaced components are checked afterward. */
+  const placedComponents = new Set<string>();
+  const typeKey = createTypeKey();
+
+  const filterOf = (name: string) => {
+    const builtin = ownValue(BUILTIN_FILTERS, name);
+    if (builtin !== undefined) return builtin;
+    const platform = ownValue(options.filters, name);
+    return platform === undefined ? undefined : toFilterDefinition(platform, () => undefined);
+  };
+
+  /** Expression key used for condition narrowing. Only paths and filter calls have keys. */
+  const exprKeys = new WeakMap<Scope, Map<Expr, string | undefined>>();
+  /** Cache keys so chained filters do not recompute inner expression keys. */
+  const exprKey = (expr: Expr, scope: Scope): string | undefined => {
+    const cache = exprKeys.get(scope) ?? new Map<Expr, string | undefined>();
+    exprKeys.set(scope, cache);
+    if (cache.has(expr)) return cache.get(expr);
+    const key = exprKeyUncached(expr, scope);
+    cache.set(expr, key);
+    return key;
+  };
+  const exprKeyUncached = (expr: Expr, scope: Scope): string | undefined => {
+    if (expr.kind === "path") {
+      const [first, ...rest] = expr.segments;
+      const binding = first === undefined ? undefined : scope.get(first);
+      return binding === undefined ? undefined : [binding.id, ...rest].join(".");
+    }
+    if (expr.kind === "filter") {
+      const input = exprKey(expr.input, scope);
+      return input === undefined
+        ? undefined
+        : `${input}|${expr.name}(${JSON.stringify(expr.args)})`;
+    }
+    return undefined;
+  };
+
+  const boolean = (): Resolved => ({
+    kind: "boolean",
+    nullable: false,
+    schema: BOOLEAN_SCHEMA,
+    key: "",
+  });
+
+  /** Reports values whose type is invalid for the given output position. */
+  const checkPosition = (current: Resolved, position: Position, guards: Guards, loc: Loc): void => {
+    // Skip unknown types to avoid cascading errors from an earlier diagnostic.
+    if (current.kind === "unknown") return;
+    const { key } = current;
+    const label = key === "" ? "this expression" : `\`${key}\``;
+    if (
+      position !== "test" &&
+      position !== "prop" &&
+      position !== "data" &&
+      current.nullable &&
+      !guards.has(key)
+    ) {
+      report(
+        "type/nullable",
+        `${label} may be null; check it with \`if\` or provide a fallback with \`??\``,
+        loc,
+      );
+    }
+    switch (position) {
+      case "text":
+      case "attr":
+        if (current.kind !== "string" && current.kind !== "number") {
+          report("type/not-printable", `${label} is ${current.kind} and cannot be printed`, loc);
+        } else if (position === "attr" && isHtml(current.schema)) {
+          report(
+            "type/html-in-attribute",
+            `${label} is HTML and cannot be printed in an attribute`,
+            loc,
+          );
+        }
+        break;
+      case "url":
+        if (!(current.kind === "string" && isUri(current.schema))) {
+          report(
+            "type/url-required",
+            `URL attributes only accept fields with \`format: "uri"\` (${label})`,
+            loc,
+          );
+        }
+        break;
+      case "data":
+        if (current.kind === "object" || current.kind === "array") {
+          report("type/not-printable", `${label} is ${current.kind} and cannot be printed`, loc);
+        }
+        break;
+      case "list":
+        if (current.kind !== "array") report("type/not-list", `${label} is not a list`, loc);
+        break;
+      case "test":
+      case "prop":
+        break;
+    }
+  };
+
+  /** Resolves the type of an expression and reports invalid references for the position. */
+  const resolve = (
+    expr: Expr,
+    scope: Scope,
+    guards: Guards,
+    position: Position,
+  ): Resolved | undefined => {
+    switch (expr.kind) {
+      case "literal": {
+        const schema = literalSchema(expr.value);
+        if (expr.value === null) {
+          const resolved: Resolved = { kind: "null", nullable: true, schema, key: "" };
+          checkPosition(resolved, position, guards, expr.loc);
+          return resolved;
+        }
+        const resolved: Resolved = extendDescribed(describe(schema), { key: "" });
+        checkPosition(resolved, position, guards, expr.loc);
+        return resolved;
+      }
+      case "range": {
+        if (position !== "list")
+          report("type/position", "ranges are only allowed as the list of `each`", expr.loc);
+        if (expr.to < expr.from)
+          report("type/range", "range end is smaller than range start", expr.loc);
+        return {
+          kind: "array",
+          nullable: false,
+          schema: {
+            type: "array",
+            maxItems: Math.max(0, expr.to - expr.from + 1),
+            items: NUMBER_SCHEMA,
+          },
+          key: "",
+        };
+      }
+      case "not":
+        resolve(expr.operand, scope, guards, "test");
+        if (position !== "test")
+          report("type/position", "`not` is only allowed in conditions", expr.loc);
+        return boolean();
+      case "binary": {
+        if (expr.op === "??") return resolveCoalesce(expr, scope, guards, position);
+        const left = resolve(expr.left, scope, guards, "test");
+        // The right side of `a and b` only runs when the left is truthy, so apply facts from the left.
+        const rightGuards =
+          expr.op === "and"
+            ? new Set([...guards, ...guardsOf(expr.left, (e) => exprKey(e, scope))])
+            : guards;
+        const right = resolve(expr.right, scope, rightGuards, "test");
+        if (COMPARE_OPS.has(expr.op)) {
+          for (const side of [left, right]) {
+            if (side === undefined || side.kind === "unknown") continue;
+            if (side.kind !== "number") {
+              report("type/not-number", `\`${expr.op}\` can only compare numbers`, expr.loc);
+            } else if (side.nullable && !guards.has(side.key)) {
+              report(
+                "type/nullable",
+                `${side.key === "" ? "this expression" : `\`${side.key}\``} may be null; check it before comparing`,
+                expr.loc,
+              );
+            }
+          }
+        }
+        if (position !== "test")
+          report(
+            "type/position",
+            "comparisons and logical operators are only allowed in conditions",
+            expr.loc,
+          );
+        return boolean();
+      }
+      case "filter": {
+        const input = resolve(expr.input, scope, guards, "prop");
+        const filter = filterOf(expr.name);
+        if (filter === undefined) {
+          const hint = closestName(expr.name, [
+            ...Object.keys(BUILTIN_FILTERS),
+            ...Object.keys(options.filters ?? {}),
+          ]);
+          report(
+            "filter/unknown",
+            `unknown filter \`${expr.name}\`${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
+            expr.loc,
+          );
+          return undefined;
+        }
+        // Unknown types come from earlier errors or unplaced component props.
+        if (input === undefined || input.kind === "unknown") return undefined;
+        if (input.nullable && !guards.has(input.key)) {
+          report(
+            "type/nullable",
+            `\`${input.key}\` may be null; check it before applying a filter`,
+            expr.loc,
+          );
+        }
+        if (expr.name === "t") {
+          if (expr.input.kind !== "literal") {
+            report(
+              "filter/argument",
+              "`t` can only be applied to a string literal message key",
+              expr.loc,
+            );
+          } else if (
+            options.messageKeys !== undefined &&
+            !options.messageKeys.includes(String(expr.input.value))
+          ) {
+            const hint = closestName(String(expr.input.value), options.messageKeys);
+            report(
+              "filter/unknown-message",
+              `unknown message key \`${String(expr.input.value)}\`${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
+              expr.loc,
+            );
+          }
+        }
+        const result = filter.check(input, expr.args);
+        if (!result.ok) {
+          report("filter/type", `\`${expr.name}\`: ${result.message}`, expr.loc);
+          return undefined;
+        }
+        const described = describe(result.schema);
+        const resolved: Resolved = extendDescribed(described, {
+          nullable: result.nullable || described.nullable,
+          key: exprKey(expr, scope) ?? "",
+        });
+        checkPosition(resolved, position, guards, expr.loc);
+        return resolved;
+      }
+      case "path":
+        break;
+    }
+    const [first, ...rest] = expr.segments;
+    if (first === undefined) return undefined;
+    const binding = scope.get(first);
+    if (binding === undefined) {
+      const hint = closestName(first, [...scope.keys()]);
+      report(
+        "type/unknown-field",
+        `\`${first}\` is not in the schema${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
+        expr.loc,
+      );
+      return undefined;
+    }
+    if (binding.loop === true && rest.length === 0) {
+      report(
+        "type/loop",
+        "`loop` cannot be used as a value; access a property like `loop.index`",
+        expr.loc,
+      );
+      return undefined;
+    }
+    let key = binding.id;
+    let current = describe(binding.schema);
+    for (const segment of rest) {
+      if (current.nullable && !guards.has(key)) {
+        report(
+          "type/nullable",
+          `\`${key}\` may be null; check it with \`if\` before accessing properties`,
+          expr.loc,
+        );
+      }
+      if (current.kind === "unknown") return undefined;
+      if (current.kind !== "object") {
+        report("type/not-object", `\`${key}\` has no properties`, expr.loc);
+        return undefined;
+      }
+      let next: JsonSchema | undefined;
+      let candidates: readonly string[];
+      if (current.variants !== undefined) {
+        const narrowed = narrowVariants(current.variants, key, guards);
+        const schemas = narrowed.map((v) => ownValue(v.properties, segment));
+        const defined = schemas.filter((schema) => schema !== undefined);
+        next = defined.length === schemas.length ? defined[0] : undefined;
+        candidates = narrowed.flatMap((v) => Object.keys(v.properties ?? {}));
+        const first = defined[0];
+        if (
+          next !== undefined &&
+          first !== undefined &&
+          !defined.every((s) => sameType(first, s))
+        ) {
+          report(
+            "type/variant",
+            `\`${key}.${segment}\` has different types across variants; narrow it with \`if ${key}.type == "..."\``,
+            expr.loc,
+          );
+          return undefined;
+        }
+        if (next === undefined && schemas.some((schema) => schema !== undefined)) {
+          report(
+            "type/variant",
+            `\`${key}.${segment}\` is only present on some variants; narrow it with \`if ${key}.type == "..."\``,
+            expr.loc,
+          );
+          return undefined;
+        }
+      } else {
+        const props = current.schema.properties ?? {};
+        next = ownValue(props, segment);
+        candidates = Object.keys(props);
+      }
+      if (next === undefined) {
+        const hint = closestName(segment, candidates);
+        report(
+          "type/unknown-field",
+          `\`${key}.${segment}\` is not in the schema${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
+          expr.loc,
+        );
+        return undefined;
+      }
+      key = `${key}.${segment}`;
+      current = describe(next);
+    }
+    const resolved: Resolved = extendDescribed(current, { key });
+    checkPosition(resolved, position, guards, expr.loc);
+    return resolved;
+  };
+
+  /**
+   * Resolves the type of `??`. Chains like `a ?? b ?? c` are checked as a flat list
+   * regardless of grouping. Each operand must fit the output position. Outside body text,
+   * HTML-ness must match across all operands. Lists and objects are disallowed.
+   */
+  const resolveCoalesce = (
+    expr: Extract<Expr, { kind: "binary" }>,
+    scope: Scope,
+    guards: Guards,
+    position: Position,
+  ): Resolved | undefined => {
+    const operands = coalesceOperands(expr).map((operand) =>
+      resolve(operand, scope, guards, "prop"),
+    );
+    const resolved = operands.filter((operand) => operand !== undefined);
+    // Skip unknown types to avoid cascading errors from an earlier diagnostic.
+    if (resolved.length !== operands.length || resolved.some((r) => r.kind === "unknown")) {
+      return undefined;
+    }
+    if (resolved.some((r) => r.kind !== "null" && !SCALAR_KINDS.has(r.kind))) {
+      report(
+        "type/coalesce",
+        "`??` only supports strings, numbers, and booleans; use `if value { } else { }` for lists and objects",
+        expr.loc,
+      );
+      return undefined;
+    }
+    const last = resolved[resolved.length - 1];
+    const values = resolved.filter((r) => r.kind !== "null");
+    const first = values[0];
+    if (last === undefined) return undefined;
+    if (first === undefined) {
+      checkPosition(last, position, guards, expr.loc);
+      return last;
+    }
+    // The result is nullable only when every operand can be null.
+    const nullable = resolved.every((r) => r.kind === "null" || (r.nullable && !guards.has(r.key)));
+    values.forEach((value, i) => {
+      const isLast = i === values.length - 1;
+      checkPosition(
+        extendDescribed(value, {
+          nullable: isLast && nullable,
+          key: isLast && last === value ? value.key : "",
+        }),
+        position,
+        guards,
+        expr.loc,
+      );
+    });
+    // Body text emits each operand using its own type, so mixed kinds are allowed there.
+    if (position !== "text" && values.some((v) => v.kind !== first.kind)) {
+      report(
+        "type/coalesce-kind",
+        "`??` operands cannot mix different types except in body text",
+        expr.loc,
+      );
+    }
+    if (position !== "text" && values.some((v) => isHtml(v.schema) !== isHtml(first.schema))) {
+      report(
+        "type/coalesce-html",
+        "`??` operands cannot mix HTML and non-HTML values except in body text",
+        expr.loc,
+      );
+    }
+    // Props use the type of the first operand in the component body, so formats must match.
+    // Attribute positions check each operand's format in `checkPosition`.
+    if (position === "prop" && values.some((v) => v.schema.format !== first.schema.format)) {
+      report(
+        "type/coalesce-format",
+        "`??` operands passed as props cannot mix different `format` values",
+        expr.loc,
+      );
+    }
+    return extendDescribed(first, { nullable, key: "" });
+  };
+
+  const walk = (
+    list: readonly Node[],
+    scope: Scope,
+    guards: Guards,
+    componentStack: readonly StackEntry[],
+  ): void => {
+    for (const node of list) {
+      switch (node.kind) {
+        case "text":
+          break;
+        case "output":
+          resolve(node.expr, scope, guards, outputPosition);
+          break;
+        case "struct":
+          walk(node.children, scope, guards, componentStack);
+          break;
+        case "entry":
+          walk([node.value], scope, guards, componentStack);
+          break;
+        case "if": {
+          resolve(node.test, scope, guards, "test");
+          const consequentGuards = new Set([
+            ...guards,
+            ...guardsOf(node.test, (e) => exprKey(e, scope)),
+          ]);
+          walk(node.consequent, scope, consequentGuards, componentStack);
+          walk(node.alternate, scope, guards, componentStack);
+          break;
+        }
+        case "each": {
+          const list = resolve(node.list, scope, guards, "list");
+          const itemSchema = list?.kind === "array" ? list.schema.items : undefined;
+          const inner = new Map(scope);
+          inner.set(node.item, {
+            id: `${node.item}#${nextId++}`,
+            schema: itemSchema ?? { description: "unknown" },
+          });
+          inner.set("loop", { id: `loop#${nextId++}`, schema: LOOP_SCHEMA, loop: true });
+          walk(node.body, inner, guards, componentStack);
+          walk(node.alternate, scope, guards, componentStack);
+          break;
+        }
+        case "component":
+          break;
+        case "element":
+          checkElement(node, scope, guards, componentStack);
+          break;
+      }
+    }
+  };
+
+  /** Reports attributes with `{expr}` inside a quoted string, where it is treated as literal text. */
+  const reportQuotedExpression = (attr: Attr): void => {
+    if (attr.value.kind !== "static") return;
+    const match = /\{\s*([A-Za-z_][\w.]*)\s*\}/.exec(attr.value.value);
+    if (match === null) return;
+    report(
+      "syntax/quoted-expression",
+      `${attr.name} attribute value \`{${match[1]}}\` is printed as a string; write expressions without quotes`,
+      attr.loc,
+    );
+  };
+
+  /**
+   * Checks static URL attribute values. Strips tabs, newlines, and whitespace and treats `\`
+   * as `/` like browsers. Checks every URL in multi-URL attributes like `srcset` and `ping`.
+   */
+  const checkStaticUrl = (tag: string, name: string, attr: Attr): void => {
+    if (attr.value.kind !== "static" || !URL_ATTRIBUTES.has(name)) return;
+    const urls = urlParts(attr.value.value, URL_LIST_ATTRIBUTES.has(name));
+    if (isResourceAttribute(tag, name) && urls.some((url) => EXTERNAL_URL.test(url))) {
+      report(
+        "security/external-resource",
+        `${attr.name} attribute cannot load external resources`,
+        attr.loc,
+      );
+    }
+    if (urls.some((url) => /^javascript:/i.test(url))) {
+      report("security/javascript-url", "`javascript:` URLs are not allowed", attr.loc);
+    } else if (isResourceAttribute(tag, name)) {
+      // Resource attributes only allow relative URLs (`mailto:` has no meaning for them).
+      if (urls.some((url) => !SAFE_URL.test(url) || /^mailto:/i.test(url))) {
+        report("security/unsafe-url", `${attr.name} attribute only allows relative URLs`, attr.loc);
+      }
+    } else if (urls.some((url) => !SAFE_URL.test(url))) {
+      report(
+        "security/unsafe-url",
+        `${attr.name} attribute only allows http:, https:, mailto:, or relative URLs`,
+        attr.loc,
+      );
+    }
+  };
+
+  /**
+   * Returns whether the target attribute of SVG `set`/`animate` is not a URL or forbidden attribute.
+   * Attributes accepting `url()` are checked via `checkCssUrl` on `values`, `to`, etc.
+   */
+  const isSafeAnimationTarget = (attr: Attr): boolean => {
+    if (attr.value.kind !== "static") return false;
+    const target = attr.value.value.trim().toLowerCase();
+    // Reject targeting `attributeName` itself because the mutated attribute cannot be statically known.
+    return (
+      !URL_ATTRIBUTES.has(target) && !isForbiddenAttribute(target) && target !== "attributename"
+    );
+  };
+
+  /**
+   * Checks `url()` in static values of CSS-parsed attributes. Rejects `\` because CSS escapes
+   * can spell `url`.
+   */
+  const checkCssUrl = (name: string, attr: Attr): void => {
+    if (attr.value.kind !== "static" || !CSS_URL_ATTRIBUTES.has(name)) return;
+    if (!isSafeCssValue(attr.value.value)) {
+      report(
+        "security/external-resource",
+        `\`url()\` in ${attr.name} attribute may only reference \`#id\` in the same document`,
+        attr.loc,
+      );
+    }
+  };
+
+  const checkElement = (
+    node: Extract<Node, { kind: "element" }>,
+    scope: Scope,
+    guards: Guards,
+    componentStack: readonly StackEntry[],
+  ): void => {
+    if (isComponentTag(node.tag)) {
+      checkComponentUse(node, scope, guards, componentStack);
+      return;
+    }
+    if (!isHtmlFormat) {
+      checkFormatElement(node, scope, guards, componentStack);
+      return;
+    }
+    // HTML tag and attribute names are case-insensitive, so lowercase before checking.
+    const tag = node.tag.toLowerCase();
+    if (voidElements.has(tag) && node.children.length > 0) {
+      report("structure/void-children", `<${node.tag}> cannot have children`, node.loc);
+    }
+    if (FORBIDDEN_ELEMENTS.has(tag)) {
+      report("security/forbidden-element", `<${node.tag}> is not allowed`, node.loc);
+    }
+    const seen = new Set<string>();
+    for (const attr of node.attrs) {
+      const name = attr.name.toLowerCase();
+      if (seen.has(name)) {
+        report("structure/duplicate-attribute", `duplicate attribute ${attr.name}`, attr.loc);
+      }
+      seen.add(name);
+      if (name.startsWith(":")) {
+        report("syntax/unknown-directive", `unknown directive ${attr.name}`, attr.loc);
+        continue;
+      }
+      if (isForbiddenAttribute(name)) {
+        report("security/forbidden-attribute", `${attr.name} attribute is not allowed`, attr.loc);
+        continue;
+      }
+      if (name === "attributename" && !isSafeAnimationTarget(attr)) {
+        report(
+          "security/forbidden-attribute",
+          "SVG animation cannot target URL attributes; attributeName must be a static attribute name",
+          attr.loc,
+        );
+        continue;
+      }
+      if (attr.value.kind === "static") {
+        reportQuotedExpression(attr);
+        checkStaticUrl(tag, name, attr);
+        checkCssUrl(name, attr);
+        continue;
+      }
+      resolve(attr.value.expr, scope, guards, URL_ATTRIBUTES.has(name) ? "url" : "attr");
+    }
+    if (tag === "template" && node.attrs.length > 0) {
+      report(
+        "structure/template-attribute",
+        "<template> renders only its children and cannot have attributes",
+        node.loc,
+      );
+    }
+    if (tag === "img" && !seen.has("alt")) {
+      report("a11y/img-alt", "<img> is missing alt text (alt attribute)", node.loc);
+    }
+    walk(node.children, scope, guards, componentStack);
+  };
+
+  /** Checks an element of a tree format other than HTML. Names are case-sensitive. */
+  const checkFormatElement = (
+    node: Extract<Node, { kind: "element" }>,
+    scope: Scope,
+    guards: Guards,
+    componentStack: readonly StackEntry[],
+  ): void => {
+    if (allowedElements !== undefined && !allowedElements.has(node.tag)) {
+      report(
+        "structure/unknown-element",
+        `<${node.tag}> is not an element of the ${formatName} format`,
+        node.loc,
+      );
+    }
+    if (voidElements.has(node.tag) && node.children.length > 0) {
+      report("structure/void-children", `<${node.tag}> cannot have children`, node.loc);
+    }
+    const seen = new Set<string>();
+    for (const attr of node.attrs) {
+      if (seen.has(attr.name)) {
+        report("structure/duplicate-attribute", `duplicate attribute ${attr.name}`, attr.loc);
+      }
+      seen.add(attr.name);
+      if (attr.value.kind === "static") reportQuotedExpression(attr);
+      else resolve(attr.value.expr, scope, guards, "attr");
+    }
+    walk(node.children, scope, guards, componentStack);
+  };
+
+  const checkComponentUse = (
+    node: Extract<Node, { kind: "element" }>,
+    scope: Scope,
+    guards: Guards,
+    componentStack: readonly StackEntry[],
+  ): void => {
+    // Placements inside unplaced components are not rendered, so do not count them as used.
+    if (!componentStack.some((entry) => entry.unplaced === true)) used.add(node.tag);
+    const names = new Set<string>();
+    for (const attr of node.attrs) {
+      if (names.has(attr.name)) {
+        report("structure/duplicate-attribute", `duplicate prop \`${attr.name}\``, attr.loc);
+      }
+      names.add(attr.name);
+    }
+    const platform = ownValue(options.platformComponents, node.tag);
+    if (platform !== undefined && format.base !== "tree") {
+      report(
+        "component/platform-form",
+        `${node.tag} outputs markup, so it can be placed only in a format of the element tree form`,
+        node.loc,
+      );
+      return;
+    }
+    if (platform !== undefined) {
+      for (const attr of node.attrs) {
+        reportQuotedExpression(attr);
+        if (!platform.props.includes(attr.name)) {
+          report("component/unknown-prop", `${node.tag} has no prop \`${attr.name}\``, attr.loc);
+        } else if (attr.value.kind === "expr") {
+          resolve(attr.value.expr, scope, guards, "attr");
+        }
+      }
+      for (const prop of platform.props) {
+        if (!node.attrs.some((a) => a.name === prop)) {
+          report("component/missing-prop", `${node.tag} is missing prop \`${prop}\``, node.loc);
+        }
+      }
+      if (node.children.length > 0) {
+        report(
+          "component/children",
+          "components cannot have children; pass values via props",
+          node.loc,
+        );
+      }
+      return;
+    }
+    const definition = definedComponents.get(node.tag);
+    if (definition === undefined) {
+      const hint = closestName(node.tag, [
+        ...definedComponents.keys(),
+        ...Object.keys(options.platformComponents),
+      ]);
+      report(
+        "component/unknown",
+        `component ${node.tag} is not defined${hint === undefined ? "" : `; did you mean ${hint}?`}`,
+        node.loc,
+      );
+      return;
+    }
+    const current = componentStack[componentStack.length - 1];
+    const selfPlacement = current?.name === node.tag;
+    if (componentStack.some((entry) => entry.name === node.tag)) {
+      if (!selfPlacement) {
+        report(
+          "component/recursion",
+          `component ${node.tag} recurses indirectly through another component`,
+          node.loc,
+        );
+        return;
+      }
+      if (definition.depth === undefined) {
+        report(
+          "component/recursion",
+          `component ${node.tag} recurses; add a depth limit like \`component ${node.tag}(...) depth 5 { }\``,
+          node.loc,
+        );
+        return;
+      }
+    }
+    if (node.children.length > 0) {
+      report(
+        "component/children",
+        "components cannot have children; pass values via props",
+        node.loc,
+      );
+    }
+    const inner = new Map(commonScope);
+    const innerGuards = new Set<string>();
+    const propSchemas = new Map<string, TypedValue>();
+    for (const attr of node.attrs) {
+      if (!definition.props.includes(attr.name)) {
+        report("component/unknown-prop", `${node.tag} has no prop \`${attr.name}\``, attr.loc);
+        continue;
+      }
+      const id = `${attr.name}#${nextId++}`;
+      reportQuotedExpression(attr);
+      if (attr.value.kind === "static") {
+        inner.set(attr.name, { id, schema: STRING_SCHEMA });
+        propSchemas.set(attr.name, { schema: STRING_SCHEMA, nullable: false });
+        continue;
+      }
+      const described = resolve(attr.value.expr, scope, guards, "prop");
+      if (described === undefined) continue;
+      // Treat filter results that can be null as nullable even when the schema is not.
+      // Pass null values as nullable even inside conditions.
+      const guarded =
+        described.kind !== "null" && (!described.nullable || guards.has(described.key));
+      const schema = guarded ? described.schema : withNull(described.schema);
+      inner.set(attr.name, { id, schema });
+      propSchemas.set(attr.name, { schema: described.schema, nullable: !guarded });
+      if (guarded) innerGuards.add(id);
+    }
+    for (const prop of definition.props) {
+      if (!node.attrs.some((a) => a.name === prop)) {
+        report("component/missing-prop", `${node.tag} is missing prop \`${prop}\``, node.loc);
+      }
+    }
+    if (selfPlacement && current?.unplaced === true) return;
+    if (selfPlacement && current !== undefined) {
+      // Recursive calls must pass prop types assignable to the outer call's prop types.
+      for (const [name, value] of propSchemas) {
+        const outer = current.props.get(name);
+        if (outer === undefined || !assignableTo(outer, value)) {
+          report(
+            "component/recursive-type",
+            `recursive call must pass prop \`${name}\` with the same type as the outer call`,
+            node.loc,
+          );
+        }
+      }
+      return;
+    }
+    const walkedKey = `${node.tag}(${[...propSchemas]
+      .map(([name, value]) => `${name}:${typeKey(value.schema)}:${String(value.nullable)}`)
+      .toSorted()
+      .join(",")})`;
+    // Nesting beyond the limit is reported by `checkComponentNesting`; just stop here.
+    if (!(componentStack.length < limits.depth)) return;
+    if (walkedComponents.has(walkedKey)) return;
+    walkedComponents.add(walkedKey);
+    // Limit total checked component body work across prop-type combinations to avoid exponential blowup.
+    instantiated += Math.max(1, sizeOf(definition));
+    if (!(instantiated <= limits.ops)) {
+      if (!instantiationReported) {
+        report(
+          "limit/ops",
+          `checking component bodies across prop-type combinations exceeds the limit of ${limits.ops}; reduce the number of prop-type combinations`,
+          node.loc,
+        );
+      }
+      instantiationReported = true;
+      return;
+    }
+    placedComponents.add(node.tag);
+    walk(definition.body, inner, innerGuards, [
+      ...componentStack,
+      { name: node.tag, props: propSchemas },
+    ]);
+  };
+
+  const limits: Limits = { ...DEFAULT_LIMITS, ...options.limits };
+  checkShape(nodes, limits, report);
+  checkComponentNesting(nodes, definedComponents, limits.depth, report);
+  if (format.base !== "tree") checkStructure(nodes, format.base, report);
+  if (format.rules !== undefined) diagnostics.push(...format.rules(nodes));
+  walk(nodes, rootScope, new Set(), []);
+  // Also check elements, attributes, and static URLs in unplaced components with unknown prop types.
+  for (const definition of definedComponents.values()) {
+    if (placedComponents.has(definition.name)) continue;
+    placedComponents.add(definition.name);
+    const inner = new Map(commonScope);
+    for (const prop of definition.props) {
+      inner.set(prop, { id: `${prop}#${nextId++}`, schema: { description: "unknown" } });
+    }
+    walk(definition.body, inner, new Set(), [
+      { name: definition.name, props: new Map(), unplaced: true },
+    ]);
+  }
+  for (const name of options.requiredComponents) {
+    if (!used.has(name)) {
+      report("component/required-missing", `required component ${name} is missing`, {
+        line: 1,
+        column: 1,
+      });
+    }
+  }
+  // Compute the operation limit from the compiled IR using the same counting rules as the renderer.
+  // Only run compilation when there are no diagnostics.
+  if (diagnostics.length === 0) {
+    const { maxOps } = compile(nodes, options);
+    // Treat NaN maxOps as exceeding the limit.
+    if (!(maxOps <= limits.ops)) {
+      report(
+        "limit/ops",
+        `max render operations (${maxOps}) exceeds the limit of ${limits.ops}; apply \`take\` to lists or reduce nested loops`,
+        { line: 1, column: 1 },
+      );
+    }
+  }
+  return diagnostics;
+};
+
+/**
+ * Checks template nesting depth and structural node count (elements and component placements).
+ * Nesting counts elements and blocks, starting from 0 inside each component definition.
+ */
+const checkShape = (
+  nodes: readonly Node[],
+  limits: { readonly depth: number; readonly nodes: number },
+  report: (code: string, message: string, loc: Loc) => void,
+): void => {
+  let elements = 0;
+  let depthReported = false;
+  let nodesReported = false;
+  const enter = (depth: number, loc: Loc): void => {
+    if (depth <= limits.depth || depthReported) return;
+    depthReported = true;
+    report(
+      "limit/depth",
+      `element and block nesting exceeds the limit of ${limits.depth}; split into components`,
+      loc,
+    );
+  };
+  const countNode = (loc: Loc): void => {
+    elements += 1;
+    if (!(elements <= limits.nodes) && !nodesReported) {
+      nodesReported = true;
+      report(
+        "limit/nodes",
+        `element and component placement count exceeds the limit of ${limits.nodes}; use \`each\` for repeated content`,
+        loc,
+      );
+    }
+  };
+  const visit = (list: readonly Node[], depth: number): void => {
+    for (const node of list) {
+      switch (node.kind) {
+        case "element":
+          countNode(node.loc);
+          enter(depth + 1, node.loc);
+          visit(node.children, depth + 1);
+          break;
+        case "if": {
+          enter(depth + 1, node.loc);
+          visit(node.consequent, depth + 1);
+          // Count `else if` at the same nesting level as `if`.
+          const [only, ...others] = node.alternate;
+          const elseIf = only?.kind === "if" && only.elseIf === true && others.length === 0;
+          visit(node.alternate, elseIf ? depth : depth + 1);
+          break;
+        }
+        case "each":
+          enter(depth + 1, node.loc);
+          visit(node.body, depth + 1);
+          visit(node.alternate, depth + 1);
+          break;
+        case "struct":
+          countNode(node.loc);
+          enter(depth + 1, node.loc);
+          visit(node.children, depth + 1);
+          break;
+        case "entry":
+          visit([node.value], depth);
+          break;
+        case "component":
+          visit(node.body, 0);
+          break;
+        case "text":
+        case "output":
+          break;
+      }
+    }
+  };
+  visit(nodes, 0);
+};
+
+/** Collects the names of components placed inside `list`. */
+const placementsIn = (list: readonly Node[], out: Set<string>): Set<string> => {
+  for (const node of list) {
+    switch (node.kind) {
+      case "element":
+        if (isComponentTag(node.tag)) out.add(node.tag);
+        placementsIn(node.children, out);
+        break;
+      case "if":
+        placementsIn(node.consequent, out);
+        placementsIn(node.alternate, out);
+        break;
+      case "each":
+        placementsIn(node.body, out);
+        placementsIn(node.alternate, out);
+        break;
+      case "struct":
+        placementsIn(node.children, out);
+        break;
+      case "entry":
+        placementsIn([node.value], out);
+        break;
+      case "component":
+      case "text":
+      case "output":
+        break;
+    }
+  }
+  return out;
+};
+
+/**
+ * Checks component placement nesting depth from definitions, excluding self-recursion.
+ * Circular placements are reported separately. Uses an explicit stack to avoid stack overflow.
+ */
+const checkComponentNesting = (
+  nodes: readonly Node[],
+  definitions: ReadonlyMap<string, Extract<Node, { kind: "component" }>>,
+  limit: number,
+  report: (code: string, message: string, loc: Loc) => void,
+): void => {
+  const children = new Map<string, readonly string[]>();
+  for (const [name, definition] of definitions) {
+    const placed = placementsIn(definition.body, new Set());
+    children.set(
+      name,
+      [...placed].filter((child) => child !== name && definitions.has(child)),
+    );
+  }
+  const heights = new Map<string, number>();
+  const heightOf = (start: string): number => {
+    const frames: { name: string; next: readonly string[]; index: number; max: number }[] = [];
+    const inProgress = new Set<string>();
+    const push = (name: string): void => {
+      inProgress.add(name);
+      frames.push({ name, next: children.get(name) ?? [], index: 0, max: 0 });
+    };
+    if (heights.has(start)) return heights.get(start) ?? 0;
+    push(start);
+    for (let top = frames.at(-1); top !== undefined; top = frames.at(-1)) {
+      const child = top.next[top.index];
+      top.index += 1;
+      if (child === undefined) {
+        frames.pop();
+        inProgress.delete(top.name);
+        const height = top.max + 1;
+        heights.set(top.name, height);
+        const parent = frames.at(-1);
+        if (parent !== undefined) parent.max = Math.max(parent.max, height);
+        continue;
+      }
+      const known = heights.get(child);
+      if (known !== undefined) top.max = Math.max(top.max, known);
+      else if (!inProgress.has(child)) push(child);
+    }
+    return heights.get(start) ?? 0;
+  };
+  const message = `component placement nesting exceeds the limit of ${limit}`;
+  const rootPlacements: Extract<Node, { kind: "element" }>[] = [];
+  const collect = (list: readonly Node[]): void => {
+    for (const node of list) {
+      if (node.kind === "element") {
+        if (isComponentTag(node.tag)) rootPlacements.push(node);
+        collect(node.children);
+      } else if (node.kind === "if") {
+        collect(node.consequent);
+        collect(node.alternate);
+      } else if (node.kind === "each") {
+        collect(node.body);
+        collect(node.alternate);
+      } else if (node.kind === "struct") {
+        collect(node.children);
+      } else if (node.kind === "entry") {
+        collect([node.value]);
+      }
+    }
+  };
+  collect(nodes);
+  const deepPlacement = rootPlacements.find(
+    (node) => definitions.has(node.tag) && !(heightOf(node.tag) <= limit),
+  );
+  if (deepPlacement !== undefined) {
+    report("limit/depth", message, deepPlacement.loc);
+    return;
+  }
+  // Check definition nesting as well because unplaced component bodies are also checked.
+  const deepDefinition = [...definitions.values()].find((d) => !(heightOf(d.name) <= limit));
+  if (deepDefinition !== undefined) report("limit/depth", message, deepDefinition.loc);
+};
+
+/** Number of values, operators, and filters in an expression. */
+const exprSize = (expr: Expr): number => {
+  switch (expr.kind) {
+    case "path":
+    case "literal":
+    case "range":
+      return 1;
+    case "not":
+      return 1 + exprSize(expr.operand);
+    case "binary":
+      return 1 + exprSize(expr.left) + exprSize(expr.right);
+    case "filter":
+      return 1 + exprSize(expr.input);
+  }
+};

@@ -1,0 +1,63 @@
+component WorkCard(work) {
+  a.card(href=work.url) {
+    if work.cover {
+      img(src=work.cover.src alt=work.cover.alt)
+    }
+    span { =work.title }
+  }
+}
+
+header.site-header {
+  a.logo(href=site.url) { =site.name }
+  nav {
+    ul {
+      each item in site.menu {
+        li { a(href=item.url) { =item.label } }
+      }
+    }
+  }
+}
+main.work {
+  article {
+    h1 { =work.title }
+    if work.subtitle {
+      p.subtitle { =work.subtitle }
+    }
+    .layout {
+      if work.cover {
+        img.cover(src=work.cover.src alt=work.cover.alt width="400" height="600")
+      }
+      dl.meta {
+        dt { "Author" }
+        dd {
+          each author in work.authors {
+            a(href=author.url) { =author.name }
+          }
+        }
+        dt { "Release date" }
+        dd { =work.releaseDate }
+        if work.price {
+          dt { "Price" }
+          dd.price { =work.price }
+        }
+      }
+    }
+    PurchaseForm(work=work.id)
+    section.description {
+      h2 { "Description" }
+      =work.description
+    }
+    section.related {
+      h2 { "Related works" }
+      ul {
+        each item in work.related {
+          li { WorkCard(work=item) }
+        }
+      }
+    }
+  }
+}
+footer.site-footer {
+  p { a(href=site.legalUrl) { "Legal notice" } }
+  p { "© " =site.name }
+}

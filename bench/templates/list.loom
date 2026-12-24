@@ -1,0 +1,22 @@
+main {
+  h1 { =site.name }
+  ul.works {
+    each work in works {
+      li {
+        a(href=work.url) {
+          if work.cover {
+            img(src=work.cover.src alt=work.cover.alt)
+          }
+          h2 { =work.title }
+        }
+        if work.price {
+          p.price { =work.price }
+        } else {
+          p.price { "Free" }
+        }
+        .summary { =work.summary }
+        PurchaseForm(work=work.id)
+      }
+    }
+  }
+}

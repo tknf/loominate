@@ -1,0 +1,47 @@
+component WorkCard(work, showPrice) {
+  a.card(href=work.url) {
+    if work.cover {
+      img(src=work.cover.src alt=work.cover.alt)
+    }
+    span.title { =work.title }
+    if showPrice and work.price {
+      span.price { =work.price }
+    }
+  }
+}
+
+main.top {
+  if pickup {
+    section.pickup {
+      h2 { =pickup.title }
+      ul {
+        each work in pickup.works {
+          li { WorkCard(work=work showPrice=settings.showPrices) }
+        }
+      }
+    }
+  }
+  div(class=settings.layout) {
+    each section in sections {
+      section {
+        h2 { a(href=section.url) { =section.title } }
+        ul {
+          each work in section.works {
+            li { WorkCard(work=work showPrice=settings.showPrices) }
+          }
+        }
+      }
+    }
+  }
+  section.news {
+    h2 { "News" }
+    ul {
+      each item in news {
+        li {
+          time { =item.date }
+          a(href=item.url) { =item.title }
+        }
+      }
+    }
+  }
+}

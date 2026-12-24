@@ -1,0 +1,64 @@
+{
+  "name": "@tknf/loominate",
+  "version": "0.0.0",
+  "description": "A template engine for HTML, JSON, CSV, and text that checks types and rendering cost before a template is registered. Runs on Cloudflare Workers.",
+  "keywords": [
+    "cloudflare-workers",
+    "csv",
+    "html",
+    "json",
+    "json-schema",
+    "language-server",
+    "template-checker",
+    "template-engine"
+  ],
+  "homepage": "https://github.com/tknf/loominate#readme",
+  "bugs": {
+    "url": "https://github.com/tknf/loominate/issues"
+  },
+  "license": "MIT",
+  "author": "TKNF",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tknf/loominate.git"
+  },
+  "bin": {
+    "loominate": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./dist/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "test": "vp test",
+    "check": "vp check",
+    "prepublishOnly": "vp run build",
+    "bench": "node bench/run.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "liquidjs": "^10.31.1",
+    "typescript": "^7.0.2",
+    "vite-plus": "catalog:",
+    "wrangler": "^4.177.0"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "11.9.0",
+      "onFail": "download"
+    }
+  }
+}

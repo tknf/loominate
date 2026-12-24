@@ -1,0 +1,312 @@
+# Loominate Design
+
+Loominate is a template language, engine, and checker that renders views such as HTML, JSON, and CSV. It is designed for platforms where untrusted authors or AI create templates, and the platform accepts registrations and renders views.
+
+This document defines the Loominate specification and the requirements for platforms that embed Loominate.
+
+## Terms
+
+| Term | Meaning |
+| --- | --- |
+| Platform | An application that embeds Loominate. It accepts template registrations and passes templates and data to the engine to render views. |
+| View | An output rendered by the platform from a template, such as a web page, an API JSON response, or a downloadable CSV file. |
+| Template author | A person or AI that creates a template, including authors whom the platform developer does not trust (such as end users of the platform). |
+| Engine | A library that compiles a template into an intermediate representation (IR) and renders a string in the output format from the IR and data. |
+| Output format | The definition of node syntax, escaping, and structural rules for the language a template outputs (such as HTML or JSON). |
+| Checker | A library that accepts a template and a data definition and detects errors without rendering. It uses the same parser as the engine. |
+| Intermediate representation (IR) | A data structure listing rendering steps, produced by the engine from a template. |
+| Data definition | A JSON Schema defining the fields and types that the platform passes to a template for each view kind. The platform assigns a version number to it. |
+| Block | A brace-delimited region such as `if condition { }` or `each name in list { }`, used for conditionals and loops. |
+| Expression | Syntax written where a value is output or in a block condition. |
+| Platform component | A component provided by the platform that outputs a fragment when placed in a template, such as a purchase form. |
+| Component | A component defined by the template author inside a template that can be placed in multiple locations. It receives values as props. |
+| Common value | A value that the platform passes to all templates regardless of view kind, such as the site name or user-selected settings. |
+| GUI app | An application used outside the platform editor to display checker results as a diagram. |
+
+## Goals
+
+The template language, engine, and checker aim to satisfy all three goals simultaneously:
+
+- **Fast**: Minimize the time required to render a view.
+- **Robust**: Erroneous or malicious templates cannot affect view safety or platform operation.
+- **Visualizable**: Template authors can inspect the data definition, template structure, and error locations as a diagram.
+
+## Problems with Existing Engines
+
+### Uniform Escaping
+
+Liquid, Jinja, Handlebars, and ERB treat the HTML portion of a template as raw text without parsing its structure. As a result, they do not distinguish whether a value is output in element text, a normal attribute value, or a URL attribute such as `href`. For example, outputting a value starting with `javascript:` into an `href` attribute causes XSS even with HTML escaping. Go's `html/template` and Google's Closure Templates switch escaping strategies based on the output context.
+
+### Insufficient Author Restrictions
+
+Liquid was designed assuming end users edit templates, yet it does not escape values unless the author explicitly writes the `escape` filter. ERB and Handlebars were designed assuming application developers write templates; if end users are allowed to write templates, the developer must separately restrict allowed syntax and accessible values. Handlebars has repeatedly suffered from vulnerabilities allowing attackers to execute arbitrary code on the server when compiling untrusted templates (e.g., CVE-2019-19919, CVE-2021-23369).
+
+### Unbounded Complexity
+
+Liquid and Jinja allow loops whose iteration count is controlled by a variable (Liquid's `(1..n)`, Jinja's `range(n)`). ERB executes arbitrary Ruby code. Therefore, the iteration count is unknown until rendering, and the platform cannot compute an upper bound before registration. To limit complexity, these engines measure elapsed time, operation count, or output size during rendering and abort when a limit is exceeded. For example, LiquidJS's `renderLimit` aborts based on elapsed time, so whether the same template is aborted depends on server load.
+
+### Untyped Data
+
+In Liquid, Jinja, and Handlebars, referencing a missing field produces an empty string. Although all three have an option to treat missing fields as errors, it is disabled by default. Without enabling it, template errors may only be discovered after a view is published. Furthermore, these engines have no mechanism to define the fields and types of data passed to a template, so renaming or changing a field type does not notify template authors and silently breaks the output.
+
+### Business Logic in Templates
+
+Template authors can write computation and branching logic inside templates using Liquid's `assign`/`capture` or Jinja macros. If the platform does not pass precomputed values, each template ends up implementing price formatting or availability checks differently. Reviewers then have to verify not only the layout, but also the correctness of the logic inside each template.
+
+### Manual Review
+
+When humans review templates, the number of reviewers must scale proportionally with the number of submissions. For example, the Shopify Theme Store relies on staff to manually review themes.
+
+## AI-First Approach
+
+### Reducing Verification Effort
+
+Loominate assumes templates are primarily created by AI. AI produces templates quickly, but can introduce errors that look correct at first glance. As a result, verifying AI-generated templates takes significant effort. To reduce this effort, the template language is designed so the checker can detect as many kinds of errors as possible without rendering. The checker returns error locations and suggested fixes; AI reads the output and corrects the template.
+
+### Automating Review
+
+The checker verifies the following four items without rendering. Items 1 and 4 apply when the output format is HTML:
+
+- No hardcoded URLs that load resources from external servers appear in elements or attributes.
+- All required platform components are placed.
+- Values passed by the platform are not transformed by anything other than filters.
+- All images have alternative text.
+
+The checker also checks the bodies of unplaced components, treating their props as unknown types. URLs passed as data are treated as platform-created values, and the checker does not inspect their destinations. Hardcoded values in URL attributes are restricted to `http:`, `https:`, `mailto:`, and relative URLs. Attributes that load referenced resources (such as `src`) and `href` on non-link elements may only contain relative URLs that do not start with `//`. In SVG attributes such as `fill`, `url()` may only reference a same-document `#id`. When outputting a data value into these attributes, the engine also refuses to output values containing `url()` that references anything outside the same document. Before checking, the checker strips all characters with code units `<= 0x20` (spaces, tabs, newlines, etc.) and treats `\` as `/`. Item 3 is guaranteed because the language has no value-computation syntax (Principle 5). These four items do not require manual review. How items that cannot be checked statically (such as visual design quality) are reviewed is outside the scope of this document. If a platform chooses not to review those items, authors can register templates without waiting for staff approval.
+
+### Using AI for Development
+
+Building a language specification, conformance tests, fuzzing, LSP, and CLI all together requires substantial effort. Loominate assumes that AI-assisted development enables a small team to deliver all of them, so high-effort features like context-aware escaping and type checking are not omitted for effort reasons.
+
+### Token-Efficient Responses
+
+Data definitions and error responses, which AI reads repeatedly, are returned in compact, token-efficient formats. The template syntax uses a concise brace-delimited notation for nesting nodes and blocks (see "Syntax"). Storage and rendering use the intermediate representation (see Principle 10).
+
+## Design Principles
+
+### 1. HTML Structural Parsing
+
+This principle and Principle 3 apply when the output format is HTML. Structural rules for other output formats are defined in "Output Formats".
+
+The engine parses a template into an HTML syntax tree (a data structure representing nested elements). Both elements and blocks are syntax tree nodes nested with braces. Therefore, constructs where element and block boundaries cross (such as conditionally outputting only an opening tag) are syntactically impossible. Templates with mismatched braces or invalid nesting are rejected by the checker and refused at registration. The engine automatically chooses the escaping strategy according to the output context (element text, normal attribute value, or URL attribute value).
+
+### 2. Data Definitions and Type Checking
+
+The platform maintains a data definition for each view kind (product page, home page, product list JSON, etc.). When the platform accepts a template registration, the checker verifies that referenced fields exist in the data definition and that their types are valid at each usage site. When the platform changes data fields, it adds a new version of the data definition. Registered templates continue to receive data formatted for the version their author targeted, so adding a new data definition does not break existing templates.
+
+Data definitions use JSON Schema (Draft 2020-12). Loominate does not define its own schema language or schema builder; it only specifies the supported subset of JSON Schema and how value kinds are represented. The checker rejects data definitions containing constructs outside this subset.
+
+- Every array field must include `maxItems` to specify its upper bound (Principle 4).
+- Every field must include `description` for AI and template authors to read.
+- URLs use `format: "uri"`, and HTML uses `contentMediaType: "text/html"`. Only platform-sanitized HTML may be passed to HTML fields.
+- Dates use `format: "date"`, and datetimes use `format: "date-time"`. The `date` filter can only be applied to these two kinds of fields.
+- Nullable fields are represented with a `type` array containing `null`, or `anyOf` with `null`.
+- Recursive structures of the same shape (such as category trees) are defined in `$defs` and referenced with `$ref`. References are restricted to `#/$defs/name` within the same schema. `$defs` may only appear at the top level. A schema containing `$ref` may not contain any keyword other than `description`; the `description` next to `$ref` is ignored during checking and compilation. The referenced definition must also include `description`.
+- The top-level schema must not contain `$ref`. The checker validates keyword value shapes before traversing the schema and rejects malformed definitions. Schemas must be passed as plain JSON objects (prototype is `Object.prototype` or `null`). Numbers in `const` must be finite. Schema nesting depth is not limited; the checker and engine traverse schemas iteratively without recursion.
+- Arrays whose elements have different fields depending on kind (such as page sections) are represented with `anyOf` of objects, where each object has a `const` field identifying its kind.
+- A schema containing `anyOf` may not contain any keyword other than `description` (and `$defs` at the top level). An `anyOf` that includes itself as a member is treated as having an indeterminate type. `null` inside a member's `type` array or nested `anyOf` also makes the field nullable.
+
+Platform developers can author data definitions with any library supporting Standard JSON Schema (`StandardJSONSchemaV1` from `@standard-schema/spec`). Calling `~standard.jsonSchema` with `target: "draft-2020-12"` produces a JSON Schema ready to pass to Loominate.
+
+### 3. Output Restrictions
+
+The only values that can be output as unescaped HTML are values with the platform-sanitized HTML type. The language does not include filters like `| raw` that disable escaping. Strings returned by platform components are also output unescaped, so the platform must escape values inside its components. If a template contains a `<script>` element, a `style` attribute, or an event handler attribute starting with `on`, the checker reports a forbidden element or attribute error and the platform rejects registration. Likewise, an `attributeName` attribute on SVG elements such as `set` or `animate` that modifies a URL attribute such as `href` is rejected as a forbidden attribute.
+
+### 4. Static Complexity Bounds
+
+All loop counts and recursion depths must have statically known upper bounds at registration time.
+
+- An `each` block may only iterate over lists whose maximum length is known from the data definition (data fields, list props, or filtered lists derived from them), or ranges with literal integer bounds such as `1..5`. Ranges with data-dependent bounds (such as Liquid's `(1..n)`) are excluded.
+- Only direct self-recursion of a component is allowed. A recursive component must declare a maximum depth in its definition, at most 32. When that depth is reached, the engine stops emitting deeper invocations. Mutual recursion across components or templates is excluded.
+
+When the platform accepts a template registration, the checker computes an upper bound on rendering operations from the number of structural nodes, list `maxItems` bounds, range lengths, and component recursion depth limits. For lists passed through shrinking filters (such as `take`), the filter's output length bound is used. The platform rejects templates whose computed bound exceeds the allowed limit. The engine also counts operations during rendering and aborts if the limit is exceeded. Because the operation count does not depend on server load, it is identical for the same template and data every time.
+
+Output size cannot be computed at registration time because string fields have no length bound. The engine counts emitted UTF-16 code units during rendering and aborts if the output length limit is exceeded.
+
+Loominate provides the following default limits, which the platform can override. Defaults are chosen with ample headroom for typical views. Structural nodes are output-format structural nodes (such as HTML elements or JSON `object` nodes) and component invocations. Nesting depth and node count are measured on the template's written structure, excluding expansion from recursion. An `else if` branch is counted at the same nesting level as its `if`; `else { if ... }` counts as one level deeper. Component bodies are counted inside their definitions. Nesting of component invocations also counts toward the nesting depth limit. The checker and engine inspect and compile each component body per distinct combination of prop types. Because the number of combinations can grow exponentially with nested invocations, the total count of body nodes, attributes, expression values/operators/filters, and props across all type combinations is also bounded by the operation limit. Recursive output is bounded by the operation limit.
+
+The parser, checker, and engine traverse syntax trees recursively. To bound stack consumption, the parser accepts at most 256 levels of nesting and `else if` chains (counting each `else if` branch as one additional level) and at most 256 values, `not` operators, and filters in a single expression. This limit is well above the configurable limits and cannot be changed by the platform.
+
+| Limit | Default | When checked |
+| --- | --- | --- |
+| Operations | 100,000 | Registration (checker bound) and render |
+| Structural node and block nesting depth | 32 | Registration |
+| Structural node count in template | 2,000 | Registration |
+| Output length (UTF-16 code units) | 2,000,000 | Render |
+
+### 5. Separating Computation from Presentation
+
+Business values (such as prices), URLs, and legally required disclosures are computed or created by the platform and passed to the template as data. Outputs tied to platform behavior, such as forms with action targets or hidden fields, are emitted by platform components. Template authors only specify where and how those values and platform components are placed.
+
+### 6. Error Format
+
+For each error, the checker returns a code identifying the error kind, a location in the template, and a suggested fix. The same information is also emitted as JSON. The platform editor, CLI, MCP server, LSP, GUI app (see "Checker Tools"), and platform registration handler all use the same checker.
+
+### 7. Deterministic Output
+
+The engine always produces the same output from the same template and data. The language provides no way to access the current time or random numbers inside a template. If a view needs the current time, the platform passes it as data. Because output is deterministic, changes can be verified by rendering before and after with fixed data (and taking screenshots for HTML) and comparing the diff.
+
+### 8. Minimal Syntax
+
+The language keeps the number of syntax constructs small and provides one way to write each operation. Having a single canonical form keeps AI-generated templates consistent and reduces the surface area the checker must analyze.
+
+### 9. Suggesting Alternatives
+
+Anything a template author needs to render should be expressible directly in the language or via a supported alternative. When a template uses a construct excluded by Principles 2–8, the checker returns an alternative that achieves the same result alongside the error. For example, for a range with a data-dependent bound, it suggests having the platform pass a list; for arithmetic, it suggests passing a precomputed value or using a built-in filter. For constructs forbidden by Principle 3 (`<script>` elements, event handler attributes, etc.), it does not suggest an in-template workaround and instead points to a platform component or separate CSS/JavaScript files.
+
+Styling and interactivity are handled by CSS and JavaScript and are out of scope for the language. For HTML output, templates emit structure and values, using classes and attributes to connect to CSS and JavaScript supplied by the platform or template author.
+
+### 10. Fast Rendering
+
+When the platform accepts a template registration, the engine compiles the template into an intermediate representation (IR) and stores it. During compilation, consecutive static outputs containing no values, blocks, or components are concatenated into single strings, and each value's escaping strategy is resolved from its output context. During rendering, the template is not re-parsed; the engine executes the IR directly, checking operation counts while evaluating expressions, controlling branches and loops, and concatenating prebuilt strings with emitted values.
+
+The rendering speed targets are:
+
+- On the three benchmark pages, render at least 5x faster than LiquidJS on both Node.js and local workerd.
+- On local workerd, render a 50-item list page within 50 microseconds.
+
+The benchmark is in `bench/`; run `vp run bench`.
+
+Cloudflare Workers does not allow generating code from strings via `eval` or `new Function`. Therefore, compiling a template to JavaScript source code at registration time would not be executable in Workers. The engine executes the IR directly. Platforms may cache loaded IR in isolate memory with an item or byte limit so repeated renders on the same isolate avoid reloading it.
+
+## Language Specification
+
+### Syntax
+
+Templates represent nesting by wrapping the children of structural nodes and blocks in `{` and `}`. Node syntax varies by output format; this section describes HTML (see "Output Formats" for others). An element is written as `element.class(attr=expr attr="value")`; omitting the element name defaults to `div`. Strings are wrapped in `"`, and value output is written as `=expr`. Conditionals use `if cond { } else if cond { } else { }`, and loops use `each name in list { } else { }`. The `else` branch of `each` runs when the list is empty. Replacing the list with a literal integer range such as `1..5` iterates over each integer in the range. Components are defined at the top level as `component Name(props, ...) { }` and placed as `Name(prop=expr)`. A self-recursive component declares its depth limit as `component Name(props, ...) depth maxDepth { }` (Principle 4).
+
+```text
+ul.works {
+  each work in works {
+    li {
+      a(href=work.url) {
+        if work.cover {
+          img(src=work.cover.src alt=work.cover.alt)
+        }
+        h2 { =work.title }
+      }
+      PurchaseForm(work=work.id)
+    }
+  }
+}
+```
+
+Reasons for choosing this notation:
+
+- Without closing tags, it uses fewer tokens than HTML-like syntax (roughly 80% of the tokens for AI output).
+- Explicit closing braces let the checker detect mismatched nesting. With indentation-based syntax, a single wrong indent silently produces a valid but unintended tree that the checker cannot catch.
+- In HTML-like syntax, AI frequently wraps attribute expressions in quotes and accidentally outputs them as literal strings. This notation avoids that mistake.
+
+Template files use the `.loom` extension.
+
+### Expressions
+
+Expressions may only contain value references (data fields, props, common values, and engine-provided values), literals, comparisons, logical operators, and filters provided by the language. Each filter has fixed input and output types. The language has no syntax for defining functions or calling arbitrary functions (Principles 4, 5, and 8), and no arithmetic operators. Business calculations are performed by the platform (Principle 5).
+
+- Comparisons are `==`, `!=`, `<`, `<=`, `>`, `>=`; logical operators are `and`, `or`, `not`. Ordering comparisons are only allowed between numbers.
+- `value ?? fallback` returns `fallback` when `value` is `null`. If `fallback` is non-nullable, the result is non-nullable. `??` is only allowed on strings, numbers, and booleans; use `if` to branch on lists and objects. Chaining `a ?? b ?? c` returns the first non-null value from left to right. Each operand must match the output context type. In text bodies, each operand is escaped according to its own type and evaluated only once. Outside text bodies, all operands must share the same type and HTML flag.
+- Filters are written as `value | name` or `value | name(literal, ...)` and apply left to right when chained. Filter arguments must be literals.
+
+Built-in filters:
+
+| Input type | Filters |
+| --- | --- |
+| String | `upcase`, `downcase`, `strip`, `truncate(length)`, `size` |
+| List | `size`, `first`, `last`, `take(count)`, `skip(count)`, `reverse`, `where(field, value)`, `join(separator)` |
+| Date / datetime | `date(format)` |
+| Number | `number` |
+| Message key string literal | `t` |
+
+`date` formats ISO 8601 dates and datetimes in the platform-specified time zone. `where` keeps elements whose specified field equals the given literal (string, number, or boolean). `join` only accepts lists of non-nullable strings or numbers. The engine computes the resulting string length before allocating and aborts rendering if it exceeds the output length limit. `t` replaces a message key string literal with the localized string supplied by the platform; the checker reports unknown keys as errors. Platforms may register custom filters with explicit input, argument, and output types. Custom filters must be pure and deterministic (Principle 7).
+
+Values needed for display inside loops are provided by the engine via `loop`, which has `index` (1-based), `index0` (0-based), `first`, `last`, and `length`. `loop` refers to the innermost `each` block. It can only be used for field access and cannot be passed directly as a condition or prop value.
+
+### Null Handling
+
+A nullable field may only be referenced inside an `if` block that checks it is non-null. Outside such a block, it may only be used with `??` supplying a fallback. Any other reference is reported as an error by the checker (Principle 2). The same rule applies to results of filters that may return `null`, such as `first`.
+
+### Discriminated Union Field Access
+
+When a field is an `anyOf` of objects, only fields present in every member with the same type may be accessed directly. Fields belonging to only some members may only be accessed inside a guard checking the `const` discriminator field, such as `if b.type == "hero" { }`. Accessing them outside such a guard is reported as an error by the checker (Principle 2). The engine narrows the type using the same rule and derives escaping strategies and complexity bounds from the narrowed type.
+
+### Component Scope
+
+Components are defined inside a template and placed within the same template. A component can only access its own props and common values. Therefore, given the same common values and props, a component produces the same output regardless of where it is placed (Principle 7). When a recursive component is invoked with different prop types in multiple locations, the engine compiles a separate IR for each prop type combination.
+
+## Output Formats
+
+Expressions, blocks, components, and operation limits are shared across all output formats. An output format defines three things:
+
+- **Structural nodes**: how nesting is written for that format
+- **Context escaping**: the value output positions, escaping strategy, and allowed value types for each position
+- **Structural rules**: rules and prohibitions verified by the checker at registration time
+
+### Base Shapes
+
+Every output format is built from one of four base shapes. Because the base shape defines the structural nodes, the checker and complexity bound calculation are shared across all formats. Loominate includes a built-in format for each base shape.
+
+| Base shape | Structural nodes | Built-in format |
+| --- | --- | --- |
+| Element tree | `element(attr=expr) { }` | HTML |
+| Data | `object { }`, `array { }`, `"key": value` (where `value` is `=expr`, `"string"`, `object { }`, or `array { }`) | JSON |
+| Table | `row { }` (each value inside a row is a cell) | CSV |
+| Text | `line { }` (each node is one line) | Text |
+
+```text
+object {
+  "title": =page.title
+  "works": array { each w in works { object { "id": =w.id "title": =w.title } } }
+}
+```
+
+- **JSON**: The engine emits `,` separators and quotes, so the output is always valid JSON. Values are serialized according to their schema type (string, number, boolean, null).
+- **CSV**: The checker verifies that every row has the same number of cells across all `if` branches. To keep cell counts constant, `each` is not allowed inside `row { }`. Every cell is quoted according to RFC 4180.
+- **Text**: Lines are represented by `line { }`, so there is no whitespace or newline control syntax. Values are not escaped, but any line break (`CR`, `LF`, or `CRLF`) inside a value is replaced with a single space to keep each node on one line.
+
+### Registering Formats
+
+Platforms may register custom output formats in addition to the built-in ones. Registration specifies a name, base shape, context escaping functions, allowed names (such as element names), and additional rules. Platforms cannot add new structural node kinds. Escaping functions must be pure and deterministic (Principle 7). Because functions cannot be serialized into IR, the IR stores only the format name and output context; at render time, the engine looks up the registered function by name. For example, an XML sitemap can be built from Element tree, YAML from Data, TSV from Table, and Markdown from Text.
+
+### Specifying a Format
+
+The platform specifies the output format alongside the data definition for each view kind. Templates do not declare their output format. Template files always use the `.loom` extension regardless of format.
+
+## Runtime Environment
+
+The engine and checker are JavaScript libraries targeting Cloudflare Workers. They do not depend on `eval`, `new Function`, persistent filesystems, or Node.js-specific APIs. The CLI and LSP run on Node.js and call the same engine and checker.
+
+## Template Storage and Rendering Flow
+
+```mermaid
+flowchart LR
+  subgraph build[Platform build]
+    A[Author data definitions with a Standard JSON Schema library] --> B[Data definition JSON Schema]
+  end
+  C[Platform editor] -->|save| E
+  subgraph save[Save in production Worker]
+    E[Checker] -->|no errors| F[Compile to IR with engine]
+    F --> G[Store template source and IR]
+  end
+  E -->|errors| C
+  B --> E
+  subgraph view[Render in production Worker]
+    H[Load stored IR] --> I[Render view]
+  end
+  G -.-> H
+```
+
+Only platform developers author data definitions. Template authors only read them.
+
+When a template author saves a template in the editor, the platform runs the checker inside a Worker. If there are errors, the platform rejects the registration and displays the errors in the editor. If there are no errors, the engine compiles the template into IR, and the platform stores both the source and the IR. When rendering a view, the platform loads the stored IR and renders it.
+
+The template source is the source of truth. The IR is derived data that can be rebuilt from the source for each engine version. When upgrading the engine, the platform recompiles stored templates with the new engine. Templates also record the version of the data definition they target.
+
+## Checker Tools
+
+The checker takes a template and a data definition and outputs the template syntax tree and diagnostics as JSON. The platform editor, CLI, MCP server, LSP, and GUI app all use the same checker.
+
+This package ships the `loominate check` CLI and the `loominate lsp` language server. The diagram UI component and GUI app described below are not part of this package; they are built on the checker's JSON output (syntax tree and diagnostics).
+
+The diagram UI component loads the syntax tree and data definition and displays the selected view's data definition alongside the template syntax tree on a zoomable, scrollable canvas. Elements with errors are highlighted in the diagram. This UI component is embedded in the platform editor and GUI app so authors can locate errors visually (see "Goals" — Visualizable).
+
+The MCP server is provided by the platform, not by Loominate. It exposes the platform's data definitions and runs the checker so AI can inspect schemas and check templates without installing the checker or CLI locally.

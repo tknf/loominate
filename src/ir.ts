@@ -1,0 +1,105 @@
+import type { BinaryOp, Literal } from "./ast.ts";
+
+/** Value reference. `root` is -1 for the root data, or a non-negative slot index. */
+export type ValueRef = { readonly root: number; readonly keys: readonly string[] };
+
+/** Properties of `loop`. */
+export type LoopProperty = "index" | "index0" | "first" | "last" | "length";
+
+export type CExpr =
+  | { readonly k: "v"; readonly v: ValueRef }
+  | { readonly k: "lit"; readonly value: Literal }
+  | { readonly k: "not"; readonly e: CExpr }
+  | { readonly k: "bin"; readonly op: BinaryOp; readonly l: CExpr; readonly r: CExpr }
+  | {
+      readonly k: "f";
+      readonly name: string;
+      readonly input: CExpr;
+      readonly args: readonly Literal[];
+    }
+  /** `loop` property for the loop whose item is stored in `slot`. */
+  | { readonly k: "lp"; readonly slot: number; readonly p: LoopProperty }
+  | { readonly k: "range"; readonly from: number; readonly to: number };
+
+/** Output escape mode. */
+/**
+ * `urlList` checks every URL in attributes that accept multiple URLs, such as `srcset`.
+ * `css` checks `url()` in attributes parsed as CSS values, such as SVG `fill`.
+ */
+export const Escape = { text: 0, attr: 1, url: 2, html: 3, urlList: 4, css: 5 } as const;
+export type Escape = (typeof Escape)[keyof typeof Escape];
+
+/**
+ * IR instruction. A string represents concatenated static markup containing no values, blocks, or components.
+ */
+export type Op =
+  | string
+  | { readonly k: "out"; readonly e: CExpr; readonly esc: Escape }
+  /** Evaluates `??` operands left to right once each, emitting the first non-null value with its escape mode. */
+  | {
+      readonly k: "co";
+      readonly parts: readonly { readonly e: CExpr; readonly esc: Escape }[];
+    }
+  | {
+      readonly k: "if";
+      readonly t: CExpr;
+      readonly consequent: readonly Op[];
+      readonly alternate: readonly Op[];
+    }
+  | {
+      readonly k: "each";
+      readonly list: CExpr;
+      readonly slot: number;
+      readonly body: readonly Op[];
+      /** Instructions executed when the list is empty. */
+      readonly alternate: readonly Op[];
+      /** Maximum item count derived from the schema's `maxItems` and filters. */
+      readonly max: number;
+    }
+  | {
+      readonly k: "pc";
+      readonly name: string;
+      readonly props: readonly (readonly [string, CExpr])[];
+    }
+  /**
+   * Data form: begins an object or array. In an array, the engine first outputs the item
+   * separator, so a value needs no separate instruction for it.
+   */
+  | { readonly k: "db"; readonly t: "object" | "array" }
+  /** Data form: ends the innermost object or array. */
+  | { readonly k: "de" }
+  /** Data form: the key of an object member. */
+  | { readonly k: "dk"; readonly name: string }
+  /** Data form: a value. Outputs the item separator first in an array. */
+  | { readonly k: "dv"; readonly e: CExpr }
+  /** Table form: the next cell of the current row. */
+  | { readonly k: "cell"; readonly e: CExpr }
+  /** Table form: ends the current row. */
+  | { readonly k: "re" }
+  /** Text form: a value in a line. */
+  | { readonly k: "tv"; readonly e: CExpr }
+  /** Calls component `c` with the given argument expressions, each evaluated once at the call site. */
+  | { readonly k: "call"; readonly c: number; readonly args: readonly CExpr[] };
+
+/** Compiled component. One entry is created per combination of prop types. */
+export type ComponentProgram = {
+  /** Slot indices holding the prop values. */
+  readonly params: readonly number[];
+  /** Slot range used by the body (`[slotStart, slotEnd)`). Saved and restored around recursion. */
+  readonly slotStart: number;
+  readonly slotEnd: number;
+  readonly body: readonly Op[];
+  /** Maximum self-placement depth. Non-recursive components use 1. */
+  readonly depth: number;
+};
+
+export type Program = {
+  /** The name of the output format. The engine looks up its functions when rendering. */
+  readonly format: string;
+  readonly ops: readonly Op[];
+  readonly components: readonly ComponentProgram[];
+  /** Total number of slots. */
+  readonly slots: number;
+  /** Maximum operation count computed from the schema's `maxItems`. */
+  readonly maxOps: number;
+};
