@@ -38,5 +38,6 @@ Check official documentation, type definitions, or source code for external spec
 | ---------------------------- | -------------------------------------------------- |
 | Format, lint, and type-check | `vp run check`                                     |
 | Test                         | `vp run test`                                      |
+| Coverage                     | `vp run coverage`                                  |
 | Build                        | `vp run build`                                     |
 | Benchmark                    | `vp run bench` (add `--workerd` for local workerd) |
