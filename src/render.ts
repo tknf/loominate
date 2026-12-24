@@ -54,53 +54,77 @@ const toText = (v: unknown): string =>
 const toDataValue = (v: unknown): DataValue =>
   typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : null;
 
+type Container = { readonly t: "object" | "array"; n: number };
+
+const compare = (l: unknown, r: unknown, test: (a: number, b: number) => boolean): boolean =>
+  typeof l === "number" && typeof r === "number" && test(l, r);
+
 /**
- * Executes the IR and returns the rendered HTML. Aborts if the operation count exceeds `limit`
- * or the output length exceeds `maxOutput`.
- * Filter calls count as one operation, and list filters also add the item count.
+ * State of one render. The methods live on the prototype, so a render does not create closures;
+ * this keeps the fixed cost of rendering small pages low.
  */
-export const render = (program: Program, data: unknown, options: RenderOptions): string => {
-  const format = resolveFormat(program.format, options.formats);
-  if (format === undefined) throw new UnknownFormatError(program.format);
+class Renderer {
+  readonly program: Program;
+  readonly data: unknown;
+  readonly options: RenderOptions;
+  readonly format: OutputFormat;
+  readonly limit: number;
+  readonly maxOutput: number;
+  readonly context: FilterRunContext;
+  readonly slots: unknown[];
+  readonly loopIndex: number[];
+  readonly loopLength: number[];
+  readonly depths: number[];
+  readonly escapeText: ((value: string) => string) | undefined;
+  readonly escapeAttr: ((value: string) => string) | undefined;
   /** Data form: the open containers and the number of members or items each has. */
-  const containers: { readonly t: "object" | "array"; n: number }[] = [];
+  readonly containers: Container[] = [];
   /** Table form: the number of cells of the current row. */
-  let cellIndex = 0;
-  const slots: unknown[] = zeros(program.slots);
-  const loopIndex = zeros(program.slots);
-  const loopLength = zeros(program.slots);
-  const depths = zeros(program.components.length);
-  const maxOutput = options.maxOutput ?? DEFAULT_LIMITS.output;
-  const context: FilterRunContext = {
-    timeZoneOffset: options.context?.timeZoneOffset ?? 0,
-    messages: options.context?.messages ?? {},
-    maxOutput,
-  };
-  const { limit } = options;
-  let count = 0;
-  let out = "";
+  cellIndex = 0;
+  count = 0;
+  out = "";
 
-  const tick = (n: number): void => {
-    count += n;
-    if (!(count <= options.limit)) throw new RenderLimitError("ops", options.limit);
-  };
+  constructor(program: Program, data: unknown, options: RenderOptions, format: OutputFormat) {
+    this.program = program;
+    this.data = data;
+    this.options = options;
+    this.format = format;
+    this.limit = options.limit;
+    this.maxOutput = options.maxOutput ?? DEFAULT_LIMITS.output;
+    this.context = {
+      timeZoneOffset: options.context?.timeZoneOffset ?? 0,
+      messages: options.context?.messages ?? {},
+      maxOutput: this.maxOutput,
+    };
+    this.slots = zeros(program.slots);
+    this.loopIndex = zeros(program.slots);
+    this.loopLength = zeros(program.slots);
+    this.depths = zeros(program.components.length);
+    this.escapeText = format.base === "tree" ? format.escapeText : undefined;
+    this.escapeAttr = format.base === "tree" ? format.escapeAttr : undefined;
+  }
 
-  const write = (s: string): void => {
-    out += s;
-    if (!(out.length <= maxOutput)) throw new RenderLimitError("output", maxOutput);
-  };
+  tick(n: number): void {
+    this.count += n;
+    if (!(this.count <= this.limit)) throw new RenderLimitError("ops", this.limit);
+  }
 
-  const filterOf = (name: string): FilterDefinition | undefined => {
+  write(s: string): void {
+    this.out += s;
+    if (!(this.out.length <= this.maxOutput)) throw new RenderLimitError("output", this.maxOutput);
+  }
+
+  filterOf(name: string): FilterDefinition | undefined {
     const builtin = ownValue(BUILTIN_FILTERS, name);
     if (builtin !== undefined) return builtin;
-    const run = ownValue(options.filters, name);
+    const run = ownValue(this.options.filters, name);
     return run === undefined
       ? undefined
       : { check: () => ({ ok: false, message: "" }), run, perItem: false };
-  };
+  }
 
-  const value = (ref: ValueRef): unknown => {
-    let current: unknown = ref.root === -1 ? data : slots[ref.root];
+  value(ref: ValueRef): unknown {
+    let current: unknown = ref.root === -1 ? this.data : this.slots[ref.root];
     const { keys } = ref;
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i];
@@ -108,22 +132,19 @@ export const render = (program: Program, data: unknown, options: RenderOptions):
       current = current[key];
     }
     return current;
-  };
+  }
 
-  const compare = (l: unknown, r: unknown, test: (a: number, b: number) => boolean): boolean =>
-    typeof l === "number" && typeof r === "number" && test(l, r);
-
-  const evaluate = (e: CExpr): unknown => {
+  evaluate(e: CExpr): unknown {
     switch (e.k) {
       case "v":
-        return value(e.v);
+        return this.value(e.v);
       case "lit":
         return e.value;
       case "not":
-        return !truthy(evaluate(e.e));
+        return !truthy(this.evaluate(e.e));
       case "lp": {
-        const index = loopIndex[e.slot] ?? 0;
-        const length = loopLength[e.slot] ?? 0;
+        const index = this.loopIndex[e.slot] ?? 0;
+        const length = this.loopLength[e.slot] ?? 0;
         switch (e.p) {
           case "index":
             return index + 1;
@@ -141,201 +162,224 @@ export const render = (program: Program, data: unknown, options: RenderOptions):
       case "range": {
         // Abort before allocating the range array if its length alone exceeds the limit.
         const length = Math.max(0, e.to - e.from + 1);
-        if (!(length <= options.limit)) throw new RenderLimitError("ops", options.limit);
+        if (!(length <= this.limit)) throw new RenderLimitError("ops", this.limit);
         return Array.from({ length }, (_, i) => e.from + i);
       }
       case "f": {
-        const input = evaluate(e.input);
-        const filter = filterOf(e.name);
-        tick(1 + (filter?.perItem === true && Array.isArray(input) ? input.length : 0));
-        const result = filter === undefined ? undefined : filter.run(input, e.args, context);
+        const input = this.evaluate(e.input);
+        const filter = this.filterOf(e.name);
+        this.tick(1 + (filter?.perItem === true && Array.isArray(input) ? input.length : 0));
+        const result = filter === undefined ? undefined : filter.run(input, e.args, this.context);
         // Reject strings exceeding the output limit even when not emitted (e.g. input to `size`).
-        if (typeof result === "string" && !(result.length <= maxOutput)) {
-          throw new RenderLimitError("output", maxOutput);
+        if (typeof result === "string" && !(result.length <= this.maxOutput)) {
+          throw new RenderLimitError("output", this.maxOutput);
         }
         return result;
       }
       case "bin":
         switch (e.op) {
           case "and":
-            return truthy(evaluate(e.l)) && truthy(evaluate(e.r));
+            return truthy(this.evaluate(e.l)) && truthy(this.evaluate(e.r));
           case "or":
-            return truthy(evaluate(e.l)) || truthy(evaluate(e.r));
+            return truthy(this.evaluate(e.l)) || truthy(this.evaluate(e.r));
           case "??":
-            return evaluate(e.l) ?? evaluate(e.r);
+            return this.evaluate(e.l) ?? this.evaluate(e.r);
           case "==":
-            return (evaluate(e.l) ?? null) === (evaluate(e.r) ?? null);
+            return (this.evaluate(e.l) ?? null) === (this.evaluate(e.r) ?? null);
           case "!=":
-            return (evaluate(e.l) ?? null) !== (evaluate(e.r) ?? null);
+            return (this.evaluate(e.l) ?? null) !== (this.evaluate(e.r) ?? null);
           case "<":
-            return compare(evaluate(e.l), evaluate(e.r), (a, b) => a < b);
+            return compare(this.evaluate(e.l), this.evaluate(e.r), (a, b) => a < b);
           case "<=":
-            return compare(evaluate(e.l), evaluate(e.r), (a, b) => a <= b);
+            return compare(this.evaluate(e.l), this.evaluate(e.r), (a, b) => a <= b);
           case ">":
-            return compare(evaluate(e.l), evaluate(e.r), (a, b) => a > b);
+            return compare(this.evaluate(e.l), this.evaluate(e.r), (a, b) => a > b);
           case ">=":
-            return compare(evaluate(e.l), evaluate(e.r), (a, b) => a >= b);
+            return compare(this.evaluate(e.l), this.evaluate(e.r), (a, b) => a >= b);
         }
     }
     return undefined;
-  };
+  }
 
   /** Writes a value escaped for its output position. Outputs strings and numbers only. */
-  const escapeText = format.base === "tree" ? format.escapeText : undefined;
-  const escapeAttr = format.base === "tree" ? format.escapeAttr : undefined;
-  const emit = (v: unknown, esc: Escape): void => {
+  emit(v: unknown, esc: Escape): void {
+    const { escapeText, escapeAttr } = this;
     if (escapeText === undefined || escapeAttr === undefined) return;
     const s = typeof v === "string" ? v : typeof v === "number" ? String(v) : undefined;
     if (s === undefined) return;
-    if (esc === Escape.text) write(escapeText(s));
-    else if (esc === Escape.attr) write(escapeAttr(s));
+    if (esc === Escape.text) this.write(escapeText(s));
+    else if (esc === Escape.attr) this.write(escapeAttr(s));
     // A value with a `url()` that refers outside the document is not output.
-    else if (esc === Escape.css) write(isSafeCssValue(s) ? escapeAttr(s) : "");
+    else if (esc === Escape.css) this.write(isSafeCssValue(s) ? escapeAttr(s) : "");
     else if (esc === Escape.url || esc === Escape.urlList)
-      write(escapeAttr(isSafeUrl(s, esc === Escape.urlList) ? s : UNSAFE_URL_REPLACEMENT));
-    else write(s);
-  };
+      this.write(escapeAttr(isSafeUrl(s, esc === Escape.urlList) ? s : UNSAFE_URL_REPLACEMENT));
+    else this.write(s);
+  }
 
   /** Data form: outputs the item separator when the innermost container is an array. */
-  const beginItem = (): void => {
+  beginItem(): void {
+    const { format, containers } = this;
     const top = containers[containers.length - 1];
     if (format.base !== "data" || top === undefined || top.t !== "array") return;
-    write(format.item(containers.length, top.n));
+    this.write(format.item(containers.length, top.n));
     top.n++;
-  };
+  }
 
-  const run = (ops: readonly Op[]): void => {
+  each(op: Extract<Op, { k: "each" }>): void {
+    const list = this.evaluate(op.list);
+    if (!Array.isArray(list) || list.length === 0) {
+      this.run(op.alternate);
+      return;
+    }
+    const { slots, loopIndex, loopLength } = this;
+    const savedIndex = loopIndex[op.slot] ?? 0;
+    const savedLength = loopLength[op.slot] ?? 0;
+    loopLength[op.slot] = list.length;
+    // Count each iteration as one operation even when the body is empty.
+    if (op.body.length === 0) this.tick(list.length);
+    for (let i = 0; i < list.length; i++) {
+      slots[op.slot] = list[i];
+      loopIndex[op.slot] = i;
+      this.run(op.body);
+    }
+    loopIndex[op.slot] = savedIndex;
+    loopLength[op.slot] = savedLength;
+  }
+
+  call(op: Extract<Op, { k: "call" }>): void {
+    const component = this.program.components[op.c];
+    const { slots, loopIndex, loopLength, depths } = this;
+    const depth = depths[op.c] ?? 0;
+    if (component === undefined || depth >= component.depth) return;
+    // Saving and restoring slots is only needed when recursing into the component's own body.
+    const reentrant = depth > 0;
+    const { params, slotStart, slotEnd } = component;
+    let saved: unknown[] = [];
+    let savedIndex: number[] = [];
+    let savedLength: number[] = [];
+    if (reentrant) {
+      // The arguments may refer to the slots of the outer call, so evaluate them first.
+      const args = op.args.map((arg) => this.evaluate(arg));
+      saved = slots.slice(slotStart, slotEnd);
+      savedIndex = loopIndex.slice(slotStart, slotEnd);
+      savedLength = loopLength.slice(slotStart, slotEnd);
+      for (let a = 0; a < params.length; a++) slots[params[a] ?? 0] = args[a];
+    } else {
+      // Outside recursion, the arguments refer only to the caller's slots.
+      for (let a = 0; a < params.length; a++) {
+        const arg = op.args[a];
+        slots[params[a] ?? 0] = arg === undefined ? undefined : this.evaluate(arg);
+      }
+    }
+    depths[op.c] = depth + 1;
+    this.run(component.body);
+    depths[op.c] = depth;
+    if (reentrant) {
+      for (let i = slotStart; i < slotEnd; i++) {
+        slots[i] = saved[i - slotStart];
+        loopIndex[i] = savedIndex[i - slotStart] ?? 0;
+        loopLength[i] = savedLength[i - slotStart] ?? 0;
+      }
+    }
+  }
+
+  run(ops: readonly Op[]): void {
+    const { format, limit } = this;
     for (let i = 0; i < ops.length; i++) {
       const op = ops[i];
       if (op === undefined) continue;
-      if (!(++count <= limit)) throw new RenderLimitError("ops", limit);
+      if (!(++this.count <= limit)) throw new RenderLimitError("ops", limit);
       if (typeof op === "string") {
-        write(op);
+        this.write(op);
         continue;
       }
       switch (op.k) {
         case "out":
           // Most outputs are a plain reference, so skip the dispatch of `evaluate` for them.
-          emit(op.e.k === "v" ? value(op.e.v) : evaluate(op.e), op.esc);
+          this.emit(op.e.k === "v" ? this.value(op.e.v) : this.evaluate(op.e), op.esc);
           break;
         case "co":
           for (const part of op.parts) {
-            const v = evaluate(part.e);
+            const v = this.evaluate(part.e);
             if (v === undefined || v === null) continue;
-            emit(v, part.esc);
+            this.emit(v, part.esc);
             break;
           }
           break;
         case "if":
-          run(
-            truthy(op.t.k === "v" ? value(op.t.v) : evaluate(op.t)) ? op.consequent : op.alternate,
+          this.run(
+            truthy(op.t.k === "v" ? this.value(op.t.v) : this.evaluate(op.t))
+              ? op.consequent
+              : op.alternate,
           );
           break;
-        case "each": {
-          const list = evaluate(op.list);
-          if (!Array.isArray(list) || list.length === 0) {
-            run(op.alternate);
-            break;
-          }
-          const savedIndex = loopIndex[op.slot] ?? 0;
-          const savedLength = loopLength[op.slot] ?? 0;
-          loopLength[op.slot] = list.length;
-          // Count each iteration as one operation even when the body is empty.
-          if (op.body.length === 0) tick(list.length);
-          for (let i = 0; i < list.length; i++) {
-            slots[op.slot] = list[i];
-            loopIndex[op.slot] = i;
-            run(op.body);
-          }
-          loopIndex[op.slot] = savedIndex;
-          loopLength[op.slot] = savedLength;
+        case "each":
+          this.each(op);
           break;
-        }
         case "db":
           if (format.base !== "data") break;
-          beginItem();
-          write(format.begin(op.t, containers.length));
-          containers.push({ t: op.t, n: 0 });
+          this.beginItem();
+          this.write(format.begin(op.t, this.containers.length));
+          this.containers.push({ t: op.t, n: 0 });
           break;
         case "de": {
-          const top = containers.pop();
+          const top = this.containers.pop();
           if (format.base === "data" && top !== undefined) {
-            write(format.end(top.t, containers.length, top.n));
+            this.write(format.end(top.t, this.containers.length, top.n));
           }
           break;
         }
         case "dk": {
-          const top = containers[containers.length - 1];
+          const top = this.containers[this.containers.length - 1];
           if (format.base !== "data" || top === undefined) break;
-          write(format.key(op.name, containers.length, top.n));
+          this.write(format.key(op.name, this.containers.length, top.n));
           top.n++;
           break;
         }
         case "dv":
           if (format.base !== "data") break;
-          beginItem();
-          write(format.value(toDataValue(evaluate(op.e)), containers.length));
+          this.beginItem();
+          this.write(format.value(toDataValue(this.evaluate(op.e)), this.containers.length));
           break;
         case "cell":
           if (format.base !== "table") break;
-          write(format.cell(toText(evaluate(op.e)), cellIndex));
-          cellIndex++;
+          this.write(format.cell(toText(this.evaluate(op.e)), this.cellIndex));
+          this.cellIndex++;
           break;
         case "re":
           if (format.base !== "table") break;
-          write(format.rowEnd);
-          cellIndex = 0;
+          this.write(format.rowEnd);
+          this.cellIndex = 0;
           break;
         case "tv":
-          if (format.base === "text") write(format.value(toText(evaluate(op.e))));
+          if (format.base === "text") this.write(format.value(toText(this.evaluate(op.e))));
+          break;
+        case "call":
+          this.call(op);
           break;
         case "pc": {
-          const renderer = ownValue(options.platform, op.name);
+          const renderer = ownValue(this.options.platform, op.name);
           if (renderer === undefined) break;
           // `Object.fromEntries` defines own properties, so a prop named `__proto__` stays a prop.
-          write(renderer(Object.fromEntries(op.props.map(([name, e]) => [name, evaluate(e)]))));
-          break;
-        }
-        case "call": {
-          const component = program.components[op.c];
-          const depth = depths[op.c] ?? 0;
-          if (component === undefined || depth >= component.depth) break;
-          // Saving and restoring slots is only needed when recursing into the component's own body.
-          const reentrant = depth > 0;
-          const { params, slotStart, slotEnd } = component;
-          let saved: unknown[] = [];
-          let savedIndex: number[] = [];
-          let savedLength: number[] = [];
-          if (reentrant) {
-            // The arguments may refer to the slots of the outer call, so evaluate them first.
-            const args = op.args.map(evaluate);
-            saved = slots.slice(slotStart, slotEnd);
-            savedIndex = loopIndex.slice(slotStart, slotEnd);
-            savedLength = loopLength.slice(slotStart, slotEnd);
-            for (let a = 0; a < params.length; a++) slots[params[a] ?? 0] = args[a];
-          } else {
-            // Outside recursion, the arguments refer only to the caller's slots.
-            for (let a = 0; a < params.length; a++) {
-              const arg = op.args[a];
-              slots[params[a] ?? 0] = arg === undefined ? undefined : evaluate(arg);
-            }
-          }
-          depths[op.c] = depth + 1;
-          run(component.body);
-          depths[op.c] = depth;
-          if (reentrant) {
-            for (let i = slotStart; i < slotEnd; i++) {
-              slots[i] = saved[i - slotStart];
-              loopIndex[i] = savedIndex[i - slotStart] ?? 0;
-              loopLength[i] = savedLength[i - slotStart] ?? 0;
-            }
-          }
+          this.write(
+            renderer(Object.fromEntries(op.props.map(([name, e]) => [name, this.evaluate(e)]))),
+          );
           break;
         }
       }
     }
-  };
+  }
+}
 
-  run(program.ops);
-  return out;
+/**
+ * Executes the IR and returns the rendered HTML. Aborts if the operation count exceeds `limit`
+ * or the output length exceeds `maxOutput`.
+ * Filter calls count as one operation, and list filters also add the item count.
+ */
+export const render = (program: Program, data: unknown, options: RenderOptions): string => {
+  const format = resolveFormat(program.format, options.formats);
+  if (format === undefined) throw new UnknownFormatError(program.format);
+  const renderer = new Renderer(program, data, options, format);
+  renderer.run(program.ops);
+  return renderer.out;
 };
