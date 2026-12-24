@@ -58,6 +58,14 @@ Exported from `@tknf/loominate`:
 
 To register custom output formats, pass `formats: { name: OutputFormat }` to check/compile options and to render options.
 
+## Language Features
+
+- **String escapes**: `\"` and `\\` are unescaped in text nodes, quoted attribute values, expression string literals, and data-form keys and strings.
+- **Multi-line layout**: attribute lists inside `( )` and parenthesized expressions may span multiple lines.
+- **Inline conditionals**: `if cond then a else if cond2 then b else c` (with optional `else`) inside expressions.
+- **Conditional attributes & repeated `class`**: attributes accept `if cond`, omit on `null` or `false` (for HTML boolean attributes and `hidden`), and `class` may be specified multiple times alongside `.name` shorthand.
+- **Named values (`let`)**: `let name = value` with expressions, `object { }`, or `array { }` to filter and reshape lists within static complexity bounds.
+
 ## Output Formats
 
 Built-in formats cover four base shapes: `html` (element tree), `json` (data), `csv` (table), and `text` (line). Platforms can register additional formats built on the same base shapes.

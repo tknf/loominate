@@ -1,6 +1,6 @@
-import type { Attr, Diagnostic, Loc } from "./ast.ts";
+import type { Attr, AttrValue, Diagnostic, Loc } from "./ast.ts";
 import { parseExpr } from "./expr.ts";
-import { isIdentPart, isIdentStart } from "./source.ts";
+import { isIdentPart, isIdentStart, readString } from "./source.ts";
 
 /** Parsed element head (`tag.class(attrs)`) shared by indent and brace syntax. */
 export type ElementHead = {
@@ -43,10 +43,34 @@ export const parseElementHead = (
       loc: locate(pos),
     });
   }
+  const isSpace = (c: string | undefined): boolean =>
+    c === " " || c === "\t" || c === "\n" || c === "\r" || c === ",";
+  /** Reads an optional `if cond` after an attribute and adds the attribute. Returns false on an error. */
+  const add = (name: string, value: AttrValue, loc: Loc): boolean => {
+    let q = p;
+    while (isSpace(source[q]) && source[q] !== ",") q++;
+    if (!(source.startsWith("if", q) && /[\s(]/.test(source[q + 2] ?? ""))) {
+      attrs.push({ name, value, loc });
+      return true;
+    }
+    const result = parseExpr(source, q + 2, locate);
+    if (!result.ok) {
+      diagnostics.push(result.diagnostic);
+      return false;
+    }
+    attrs.push({ name, value, when: result.expr, loc });
+    p = result.end;
+    return true;
+  };
+  /** Skips to the end of the attribute list after an error. */
+  const recover = (): void => {
+    const close = source.indexOf(")", p);
+    p = close === -1 ? source.length : close + 1;
+  };
   if (source[p] === "(") {
     p++;
     for (;;) {
-      while (source[p] === " " || source[p] === ",") p++;
+      while (isSpace(source[p])) p++;
       if (source[p] === ")") {
         p++;
         break;
@@ -57,8 +81,7 @@ export const parseElementHead = (
           message: "expected an attribute name",
           loc: locate(p),
         });
-        const close = source.indexOf(")", p);
-        p = close === -1 ? source.length : close + 1;
+        recover();
         break;
       }
       const begin = p;
@@ -66,13 +89,14 @@ export const parseElementHead = (
       const name = source.slice(begin, p);
       const loc = locate(begin);
       if (source[p] !== "=") {
-        attrs.push({ name, value: { kind: "static", value: "", bare: true }, loc });
-        continue;
+        if (add(name, { kind: "static", value: "", bare: true }, loc)) continue;
+        recover();
+        break;
       }
       p++;
       if (source[p] === '"') {
-        const close = source.indexOf('"', p + 1);
-        if (close === -1) {
+        const string = readString(source, p, true);
+        if (string === undefined) {
           diagnostics.push({
             code: "syntax/unclosed-string",
             message: `unclosed quote in attribute \`${name}\``,
@@ -81,19 +105,21 @@ export const parseElementHead = (
           p = source.length;
           break;
         }
-        attrs.push({ name, value: { kind: "static", value: source.slice(p + 1, close) }, loc });
-        p = close + 1;
-        continue;
+        p = string.end;
+        if (add(name, { kind: "static", value: string.value }, loc)) continue;
+        recover();
+        break;
       }
       const result = parseExpr(source, p, locate);
       if (!result.ok) {
         diagnostics.push(result.diagnostic);
-        const close = source.indexOf(")", p);
-        p = close === -1 ? source.length : close + 1;
+        recover();
         break;
       }
-      attrs.push({ name, value: { kind: "expr", expr: result.expr }, loc });
       p = result.end;
+      if (add(name, { kind: "expr", expr: result.expr }, loc)) continue;
+      recover();
+      break;
     }
   }
   return { tag, attrs, end: p };

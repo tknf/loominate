@@ -13,6 +13,7 @@ const childrenOf = (node: Node): readonly (readonly Node[])[] => {
     case "struct":
       return [node.children];
     case "entry":
+    case "let":
       return [[node.value]];
     case "text":
     case "output":

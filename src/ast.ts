@@ -25,6 +25,14 @@ export type Expr =
       readonly loc: Loc;
     }
   | {
+      /** Inline conditional: `if test then consequent else alternate`. `alternate` is undefined without `else`. */
+      readonly kind: "cond";
+      readonly test: Expr;
+      readonly consequent: Expr;
+      readonly alternate: Expr | undefined;
+      readonly loc: Loc;
+    }
+  | {
       /** Literal integer range (`1..5`), allowed only as the list of `each`. */
       readonly kind: "range";
       readonly from: number;
@@ -47,7 +55,13 @@ export type AttrValue =
   | { readonly kind: "static"; readonly value: string; readonly bare?: boolean }
   | { readonly kind: "expr"; readonly expr: Expr };
 
-export type Attr = { readonly name: string; readonly value: AttrValue; readonly loc: Loc };
+export type Attr = {
+  readonly name: string;
+  readonly value: AttrValue;
+  /** Condition written as `name=value if cond`. The attribute is written only when it is true. */
+  readonly when?: Expr;
+  readonly loc: Loc;
+};
 
 /**
  * AST shared by the four syntaxes.
@@ -94,6 +108,16 @@ export type Node =
       readonly kind: "entry";
       readonly key: string;
       readonly value: Node;
+      readonly loc: Loc;
+    }
+  | {
+      /**
+       * `let name = value`. The value is an `output` node for an expression or a `struct` node for
+       * `object { }` / `array { }`. The name is visible to the following nodes of the same block.
+       */
+      readonly kind: "let";
+      readonly name: string;
+      readonly value: Extract<Node, { kind: "output" } | { kind: "struct" }>;
       readonly loc: Loc;
     }
   | {

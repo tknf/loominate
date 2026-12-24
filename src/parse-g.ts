@@ -2,7 +2,7 @@ import type { BaseForm, Diagnostic, Expr, Loc, Node, ParseResult, StructType } f
 import { parseExpr } from "./expr.ts";
 import { parseElementHead } from "./parse-inline.ts";
 import { PARSE_LIMITS } from "./limits.ts";
-import { createLocator } from "./source.ts";
+import { createLocator, readString } from "./source.ts";
 
 /** Maximum allowed recursion depth for components, matching the default nesting limit. */
 const MAX_DEPTH = 32;
@@ -23,6 +23,9 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
   const locate = createLocator(source);
   const diagnostics: Diagnostic[] = [];
   let pos = 0;
+  /** Number of enclosing `let` values. Inside one, the data form's syntax applies. */
+  let letDepth = 0;
+  const form = (): BaseForm => (letDepth > 0 ? "data" : base);
   /** True when parsing aborted because nesting exceeded the limit. */
   let aborted = false;
   /** Reports an error and aborts parsing if nesting exceeds the limit. */
@@ -93,7 +96,7 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
   };
 
   /** Returns the structure keyword of the base form at the current position. */
-  const structAt = (): StructType | undefined => STRUCTS[base].find((type) => wordAt(type));
+  const structAt = (): StructType | undefined => STRUCTS[form()].find((type) => wordAt(type));
 
   /** Parses the value of an object member: `=expr`, `"string"`, `object { }`, or `array { }`. */
   const parseValue = (depth: number): Node | undefined => {
@@ -110,15 +113,14 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
       return { kind: "output", expr: result.expr, loc };
     }
     if (source[pos] === '"') {
-      const close = source.indexOf('"', pos + 1);
-      if (close === -1) {
+      const string = readString(source, pos, true);
+      if (string === undefined) {
         report("syntax/string", "the string is not closed", pos);
         pos = source.length;
         return undefined;
       }
-      const value = source.slice(pos + 1, close);
-      pos = close + 1;
-      return { kind: "text", value, loc };
+      pos = string.end;
+      return { kind: "text", value: string.value, loc };
     }
     const type = structAt();
     if (type === "object" || type === "array") {
@@ -148,17 +150,17 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
       const begin = pos;
       const loc: Loc = locate(begin);
       if (c === '"') {
-        const close = source.indexOf('"', pos + 1);
-        if (close === -1) {
+        const string = readString(source, pos, true);
+        if (string === undefined) {
           report("syntax/string", "unclosed string", pos);
           pos = source.length;
           return nodes;
         }
-        const value = source.slice(pos + 1, close);
-        pos = close + 1;
+        const { value } = string;
+        pos = string.end;
         let p = pos;
         while (source[p] === " " || source[p] === "\t") p++;
-        if (base === "data" && source[p] === ":") {
+        if (form() === "data" && source[p] === ":") {
           pos = p + 1;
           const entryValue = parseValue(depth);
           if (entryValue !== undefined)
@@ -180,6 +182,36 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
         if (type === undefined) continue;
         pos += type.length;
         nodes.push({ kind: "struct", type, children: parseBraced(type, depth), loc });
+      } else if (wordAt("let")) {
+        const header = /let\s+([A-Za-z_][A-Za-z0-9_]*)\s*=[ \t]*/y;
+        header.lastIndex = pos;
+        const match = header.exec(source);
+        if (match === null || match[1] === undefined) {
+          report("syntax/let", "expected `let name = value`", pos);
+          pos += 3;
+          continue;
+        }
+        pos += match[0].length;
+        const name = match[1];
+        letDepth++;
+        const valueLoc = locate(pos);
+        const type = structAt();
+        let value: Extract<Node, { kind: "let" }>["value"] | undefined;
+        if (type === "object" || type === "array") {
+          pos += type.length;
+          value = { kind: "struct", type, children: parseBraced(type, depth), loc: valueLoc };
+        } else {
+          const result = parseExpr(source, pos, locate);
+          if (result.ok) {
+            value = { kind: "output", expr: result.expr, loc: valueLoc };
+            pos = result.end;
+          } else {
+            diagnostics.push(result.diagnostic);
+            pos = result.end + 1;
+          }
+        }
+        letDepth--;
+        if (value !== undefined) nodes.push({ kind: "let", name, value, loc });
       } else if (wordAt("if")) {
         const node = parseIf(depth);
         if (node !== undefined) nodes.push(node);
@@ -266,10 +298,12 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
           pos++;
           continue;
         }
-        if (base !== "tree" && !/^[A-Z]/.test(head.tag)) {
+        if (form() !== "tree" && !/^[A-Z]/.test(head.tag)) {
           report(
             "syntax/item",
-            `the ${base} form has no elements; \`${head.tag}\` is not available`,
+            letDepth > 0
+              ? `a \`let\` value cannot contain elements; \`${head.tag}\` is not available`
+              : `the ${base} form has no elements; \`${head.tag}\` is not available`,
             pos,
           );
         }

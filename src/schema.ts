@@ -546,6 +546,67 @@ export const assignableTo = (target: TypedValue, value: TypedValue): boolean => 
   );
 };
 
+/**
+ * Returns a schema that both values fit, or `undefined` if their types differ. Used for the items
+ * of lists and the branches of `if` in `let` values. Scalars must agree on HTML, and different
+ * `format` values merge into no format;
+ * objects must have the same properties; lists merge their items and keep the larger `maxItems`.
+ */
+export const mergeSchemas = (a: JsonSchema, b: JsonSchema): JsonSchema | undefined => {
+  if (a === b) return a;
+  const x = describe(a);
+  const y = describe(b);
+  if (x.kind === "null") return withNull(b);
+  if (y.kind === "null") return withNull(a);
+  const wrap = (schema: JsonSchema): JsonSchema =>
+    x.nullable || y.nullable ? withNull(schema) : schema;
+  if (x.kind !== y.kind || x.kind === "unknown") return undefined;
+  if (x.schema === y.schema) return wrap(x.schema);
+  if (SCALAR_KINDS.has(x.kind)) {
+    if (x.schema.contentMediaType !== y.schema.contentMediaType) return undefined;
+    // Values with different formats merge into a value without a format, which is always safe.
+    const { contentMediaType } = x.schema;
+    const format = x.schema.format === y.schema.format ? x.schema.format : undefined;
+    return wrap({
+      type: x.kind,
+      description: x.schema.description ?? "value",
+      ...(format === undefined ? {} : { format }),
+      ...(contentMediaType === undefined ? {} : { contentMediaType }),
+    });
+  }
+  if (x.kind === "array") {
+    const ix = x.schema.items;
+    const iy = y.schema.items;
+    const items = ix === undefined || iy === undefined ? (ix ?? iy) : mergeSchemas(ix, iy);
+    if (items === undefined && ix !== undefined && iy !== undefined) return undefined;
+    return wrap({
+      type: "array",
+      description: x.schema.description ?? "list",
+      maxItems: Math.max(x.schema.maxItems ?? 0, y.schema.maxItems ?? 0),
+      ...(items === undefined ? {} : { items }),
+    });
+  }
+  if (x.variants !== undefined || y.variants !== undefined) return undefined;
+  const px = x.schema.properties ?? {};
+  const py = y.schema.properties ?? {};
+  const keys = Object.keys(px);
+  if (keys.length !== Object.keys(py).length) return undefined;
+  const properties: Record<string, JsonSchema> = {};
+  for (const key of keys) {
+    const sx = ownValue(px, key);
+    const sy = ownValue(py, key);
+    const merged = sx === undefined || sy === undefined ? undefined : mergeSchemas(sx, sy);
+    if (merged === undefined) return undefined;
+    Object.defineProperty(properties, key, { value: merged, enumerable: true });
+  }
+  return wrap({
+    type: "object",
+    description: x.schema.description ?? "object",
+    properties,
+    required: keys,
+  });
+};
+
 /** Return a nullable version of the schema. */
 export const withNull = (schema: JsonSchema): JsonSchema =>
   describe(schema).nullable || describe(schema).kind === "null"

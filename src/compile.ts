@@ -9,7 +9,8 @@ import {
   resolveFormat,
   type OutputFormat,
 } from "./formats.ts";
-import { isComponentTag } from "./html.ts";
+import { BOOLEAN_ATTRIBUTES, isComponentTag } from "./html.ts";
+import { letSchema, type LetHooks } from "./let-schema.ts";
 import {
   Escape,
   type CExpr,
@@ -162,6 +163,19 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
 
   const compileExpr = (expr: Expr, env: Env, facts: Facts): Compiled => {
     switch (expr.kind) {
+      case "cond": {
+        const t = compileExpr(expr.test, env, facts);
+        const a = compileExpr(expr.consequent, env, withFacts(facts, expr.test, env));
+        const b =
+          expr.alternate === undefined
+            ? { e: { k: "lit", value: null } as const, schema: undefined, cost: 0 }
+            : compileExpr(expr.alternate, env, facts);
+        return {
+          e: { k: "cond", t: t.e, a: a.e, b: b.e },
+          schema: coalesceSchema(a.schema, b.schema),
+          cost: t.cost + a.cost + b.cost,
+        };
+      }
       case "literal":
         return { e: { k: "lit", value: expr.value }, schema: literalSchema(expr.value), cost: 0 };
       case "range":
@@ -236,8 +250,79 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     }
   };
 
+  /** Facts known when `test` is true. */
+  const withFacts = (facts: Facts, test: Expr, env: Env): Facts =>
+    new Set([...facts, ...guardsOf(test, (e) => keyOf(e, env))]);
+
+  /** Number of enclosing `let` values. Inside one, structures build values instead of output. */
+  let letDepth = 0;
+  /** The base form for the current node: `let` values always use the data form. */
+  const baseNow = (): OutputFormat["base"] => (letDepth > 0 ? "data" : format.base);
+
+  type LetContext = { readonly env: Env; readonly facts: Facts };
+  const letHooks: LetHooks<LetContext> = {
+    value: (expr, { env, facts }) => compileExpr(expr, env, facts).schema,
+    list: (expr, { env, facts }) => compileExpr(expr, env, facts).schema,
+    test: (expr, { env, facts }) => ({ env, facts: withFacts(facts, expr, env) }),
+    item: ({ env, facts }, name, schema) => {
+      const inner = new Map(env);
+      inner.set(name, { id: `${name}#${nextId++}`, e: { k: "lit", value: null }, schema });
+      return { env: inner, facts };
+    },
+    bind: (node, { env, facts }) => {
+      const inner = new Map(env);
+      inner.set(node.name, {
+        id: `${node.name}#${nextId++}`,
+        e: { k: "lit", value: null },
+        schema: letValueSchema(node, env, facts),
+      });
+      return { env: inner, facts };
+    },
+    report: () => undefined,
+  };
+
+  const letValueSchema = (
+    node: Extract<Node, { kind: "let" }>,
+    env: Env,
+    facts: Facts,
+  ): JsonSchema | undefined =>
+    node.value.kind === "output"
+      ? compileExpr(node.value.expr, env, facts).schema
+      : letSchema(node.value, { env, facts }, letHooks);
+
+  /** Compiles `let` and returns the environment of the nodes after it. */
+  const compileLet = (
+    node: Extract<Node, { kind: "let" }>,
+    env: Env,
+    facts: Facts,
+    out: Op[],
+  ): Env => {
+    const slot = slots++;
+    if (node.value.kind === "output") {
+      const value = compileExpr(node.value.expr, env, facts);
+      pushOp(out, { k: "lv", slot, e: value.e }, value.cost);
+    } else {
+      const body: Op[] = [];
+      letDepth++;
+      compileNode(node.value, env, facts, body);
+      letDepth--;
+      pushOp(out, { k: "lb", slot, body }, 0);
+    }
+    const inner = new Map(env);
+    inner.set(node.name, {
+      id: `${node.name}#${nextId++}`,
+      e: { k: "v", v: { root: slot, keys: [] } },
+      schema: letValueSchema(node, env, facts),
+    });
+    return inner;
+  };
+
   const compileList = (list: readonly Node[], env: Env, facts: Facts, out: Op[]): void => {
-    for (const node of list) compileNode(node, env, facts, out);
+    let current = env;
+    for (const node of list) {
+      if (node.kind === "let") current = compileLet(node, current, facts, out);
+      else compileNode(node, current, facts, out);
+    }
   };
 
   const pushText = (out: Op[], text: string): void => {
@@ -251,33 +336,91 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     out.push(op);
   };
 
+  /** URL and CSS checks apply to HTML attributes only. */
+  const escapeFor = (name: string): Escape =>
+    !isHtml
+      ? Escape.attr
+      : URL_LIST_ATTRIBUTES.has(name)
+        ? Escape.urlList
+        : URL_ATTRIBUTES.has(name)
+          ? Escape.url
+          : CSS_URL_ATTRIBUTES.has(name)
+            ? Escape.css
+            : Escape.attr;
+
+  /** Static markup of an attribute written with a quoted value or without a value. */
+  const staticAttr = (attr: Attr, value: Extract<Attr["value"], { kind: "static" }>): string =>
+    // Other tree formats, such as XML, need a value for every attribute.
+    value.bare === true && isHtml
+      ? ` ${attr.name}`
+      : ` ${attr.name}="${escapeStatic(value.value, true)}"`;
+
+  /** An attribute value that is always a string or a number can be output without checks. */
+  const isPlain = (expr: Expr, schema: JsonSchema | undefined): boolean => {
+    if (expr.kind === "cond" || schema === undefined) return false;
+    const described = describe(schema);
+    return !described.nullable && (described.kind === "string" || described.kind === "number");
+  };
+
+  /** A part of a joined `class` attribute, null when its condition is false. */
+  const classPart = (attr: Attr, env: Env, facts: Facts): Compiled => {
+    const valueFacts = attr.when === undefined ? facts : withFacts(facts, attr.when, env);
+    const value: Compiled =
+      attr.value.kind === "static"
+        ? { e: { k: "lit", value: attr.value.value }, schema: STRING_SCHEMA, cost: 0 }
+        : compileExpr(attr.value.expr, env, valueFacts);
+    if (attr.when === undefined) return value;
+    const test = compileExpr(attr.when, env, facts);
+    return {
+      e: { k: "cond", t: test.e, a: value.e, b: { k: "lit", value: null } },
+      schema: value.schema,
+      cost: test.cost + value.cost,
+    };
+  };
+
   const compileAttrs = (attrs: readonly Attr[], env: Env, facts: Facts, out: Op[]): void => {
+    const classes = isHtml ? attrs.filter((a) => a.name.toLowerCase() === "class") : [];
+    const joinClasses = classes.length > 1 || classes.some((a) => a.when !== undefined);
+    let classesWritten = false;
     for (const attr of attrs) {
-      if (attr.value.kind === "static") {
-        pushText(
+      const name = attr.name.toLowerCase();
+      if (joinClasses && name === "class") {
+        if (classesWritten) continue;
+        classesWritten = true;
+        const parts = classes.map((a) => classPart(a, env, facts));
+        pushOp(
           out,
-          // Other tree formats, such as XML, need a value for every attribute.
-          attr.value.bare === true && isHtml
-            ? ` ${attr.name}`
-            : ` ${attr.name}="${escapeStatic(attr.value.value, true)}"`,
+          { k: "cl", parts: parts.map((p) => p.e) },
+          parts.reduce((sum, p) => sum + p.cost, 0),
         );
         continue;
       }
-      pushText(out, ` ${attr.name}="`);
-      const name = attr.name.toLowerCase();
-      // URL and CSS checks apply to HTML attributes only.
-      const esc = !isHtml
-        ? Escape.attr
-        : URL_LIST_ATTRIBUTES.has(name)
-          ? Escape.urlList
-          : URL_ATTRIBUTES.has(name)
-            ? Escape.url
-            : CSS_URL_ATTRIBUTES.has(name)
-              ? Escape.css
-              : Escape.attr;
-      const value = compileExpr(attr.value.expr, env, facts);
-      pushOp(out, { k: "out", e: value.e, esc }, value.cost);
-      pushText(out, '"');
+      const { when } = attr;
+      const valueFacts = when === undefined ? facts : withFacts(facts, when, env);
+      const ops: Op[] = [];
+      if (attr.value.kind === "static") {
+        pushText(ops, staticAttr(attr, attr.value));
+      } else {
+        const value = compileExpr(attr.value.expr, env, valueFacts);
+        const esc = escapeFor(name);
+        if (isPlain(attr.value.expr, value.schema)) {
+          pushText(ops, ` ${attr.name}="`);
+          pushOp(ops, { k: "out", e: value.e, esc }, value.cost);
+          pushText(ops, '"');
+        } else {
+          const bool = isHtml && BOOLEAN_ATTRIBUTES.has(name);
+          pushOp(ops, { k: "at", name: attr.name, e: value.e, esc, bool }, value.cost);
+        }
+      }
+      if (when === undefined) {
+        for (const op of ops) {
+          if (typeof op === "string") pushText(out, op);
+          else out.push(op);
+        }
+        continue;
+      }
+      const test = compileExpr(when, env, facts);
+      pushOp(out, { k: "if", t: test.e, consequent: ops, alternate: [] }, test.cost);
     }
   };
 
@@ -297,14 +440,20 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
   const compileNode = (node: Node, env: Env, facts: Facts, out: Op[]): void => {
     switch (node.kind) {
       case "text":
-        if (format.base === "data") pushOp(out, { k: "dv", e: { k: "lit", value: node.value } }, 0);
+        if (letDepth > 0) pushOp(out, { k: "bv", e: { k: "lit", value: node.value } }, 0);
+        else if (format.base === "data")
+          pushOp(out, { k: "dv", e: { k: "lit", value: node.value } }, 0);
         else if (format.base === "table") {
           pushOp(out, { k: "cell", e: { k: "lit", value: node.value } }, 0);
         } else if (format.base === "text") pushText(out, format.value(node.value));
         else pushText(out, escapeStatic(node.value, false));
         return;
       case "struct":
-        if (node.type === "object" || node.type === "array") {
+        if ((node.type === "object" || node.type === "array") && letDepth > 0) {
+          pushOp(out, { k: "bo", t: node.type }, 0);
+          compileList(node.children, env, facts, out);
+          pushOp(out, { k: "bc" }, 0);
+        } else if (node.type === "object" || node.type === "array") {
           pushOp(out, { k: "db", t: node.type }, 0);
           compileList(node.children, env, facts, out);
           pushOp(out, { k: "de" }, 0);
@@ -315,13 +464,37 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         }
         return;
       case "entry":
-        pushOp(out, { k: "dk", name: node.key }, 0);
+        pushOp(out, letDepth > 0 ? { k: "bk", name: node.key } : { k: "dk", name: node.key }, 0);
         compileNode(node.value, env, facts, out);
         return;
+      case "let":
+        compileLet(node, env, facts, out);
+        return;
       case "output": {
-        if (format.base !== "tree") {
+        const base = baseNow();
+        if (node.expr.kind === "cond") {
+          // Each branch is output as its own value, like an `if` block.
+          const { expr } = node;
+          const consequent: Op[] = [];
+          const alternate: Op[] = [];
+          const consequentFacts = withFacts(facts, expr.test, env);
+          compileNode({ ...node, expr: expr.consequent }, env, consequentFacts, consequent);
+          if (expr.alternate !== undefined) {
+            compileNode({ ...node, expr: expr.alternate }, env, facts, alternate);
+          } else if (letDepth > 0) {
+            pushOp(alternate, { k: "bv", e: { k: "lit", value: null } }, 0);
+          } else if (base === "data") {
+            pushOp(alternate, { k: "dv", e: { k: "lit", value: null } }, 0);
+          } else if (base === "table") {
+            pushOp(alternate, { k: "cell", e: { k: "lit", value: null } }, 0);
+          }
+          const test = compileExpr(expr.test, env, facts);
+          pushOp(out, { k: "if", t: test.e, consequent, alternate }, test.cost);
+          return;
+        }
+        if (base !== "tree") {
           const { e, cost } = compileExpr(node.expr, env, facts);
-          const k = format.base === "data" ? "dv" : format.base === "table" ? "cell" : "tv";
+          const k = letDepth > 0 ? "bv" : base === "data" ? "dv" : base === "table" ? "cell" : "tv";
           pushOp(out, { k, e }, cost);
           return;
         }
@@ -505,6 +678,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         // A list with maxItems 0 never runs its body (avoid `0 * Infinity` producing NaN).
         total += Math.max(op.max === 0 ? 0 : op.max * body, countMax(op.alternate, budgets));
       }
+      if (op.k === "lb") total += countMax(op.body, budgets);
       if (op.k === "call") {
         total += callCost(op.c, budgets.get(op.c) ?? components[op.c]?.depth ?? 0);
       }

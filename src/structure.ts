@@ -37,7 +37,7 @@ const isPlacement = (node: Node): node is Extract<Node, { kind: "element" }> =>
   node.kind === "element" && isComponentTag(node.tag);
 
 const accepts = (context: Context, node: Node): boolean => {
-  if (node.kind === "if" || isPlacement(node)) return true;
+  if (node.kind === "if" || node.kind === "let" || isPlacement(node)) return true;
   switch (context) {
     case "members":
       return node.kind === "entry";
@@ -252,7 +252,7 @@ export const checkStructure = (
   };
 
   if (base === "data") {
-    const body = nodes.filter((node) => node.kind !== "component");
+    const body = nodes.filter((node) => node.kind !== "component" && node.kind !== "let");
     const [only, ...others] = body;
     if (
       only === undefined ||

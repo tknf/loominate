@@ -1,5 +1,6 @@
 import { PARSE_LIMITS } from "./limits.ts";
 import type { Diagnostic, Expr, Literal, Loc } from "./ast.ts";
+import { readString } from "./source.ts";
 
 export type ExprResult =
   | { readonly ok: true; readonly expr: Expr; readonly end: number }
@@ -7,7 +8,7 @@ export type ExprResult =
 
 const isStart = (c: string | undefined): boolean => c !== undefined && /[A-Za-z_]/.test(c);
 const isPart = (c: string | undefined): boolean => c !== undefined && /[A-Za-z0-9_]/.test(c);
-const KEYWORDS = new Set(["and", "or", "not", "true", "false", "null"]);
+const KEYWORDS = new Set(["and", "or", "not", "true", "false", "null", "if", "then", "else"]);
 
 class ExprError extends Error {
   readonly offset: number;
@@ -29,6 +30,10 @@ export const parseExpr = (
 ): ExprResult => {
   let pos = start;
   let nodes = 0;
+  /** Number of open parentheses. Inside parentheses, an expression may span lines. */
+  let parens = 0;
+  const isSpace = (c: string | undefined): boolean =>
+    c === " " || c === "\t" || (parens > 0 && (c === "\n" || c === "\r"));
   /** Count values, `not`, and filters in an expression and abort when the limit is exceeded. */
   const count = (): void => {
     nodes += 1;
@@ -41,13 +46,13 @@ export const parseExpr = (
   };
 
   const skipSpaces = (): void => {
-    while (source[pos] === " " || source[pos] === "\t") pos++;
+    while (isSpace(source[pos])) pos++;
   };
 
   /** Peek the next word after whitespace without advancing `pos`. Returns `undefined` if none. */
   const peekWord = (): { word: string; next: number } | undefined => {
     let p = pos;
-    while (source[p] === " " || source[p] === "\t") p++;
+    while (isSpace(source[p])) p++;
     if (!isStart(source[p])) return undefined;
     const begin = p;
     while (isPart(source[p])) p++;
@@ -56,7 +61,7 @@ export const parseExpr = (
 
   const peekSymbol = (symbol: string): number | undefined => {
     let p = pos;
-    while (source[p] === " " || source[p] === "\t") p++;
+    while (isSpace(source[p])) p++;
     return source.startsWith(symbol, p) ? p + symbol.length : undefined;
   };
 
@@ -89,25 +94,21 @@ export const parseExpr = (
     const loc = locate(begin);
     const c = source[pos];
     if (c === '"') {
-      pos++;
-      let value = "";
-      while (pos < source.length && source[pos] !== '"') {
-        if (source[pos] === "\n") throw new ExprError(begin, "unclosed string");
-        value += source[pos];
-        pos++;
-      }
-      if (source[pos] !== '"') throw new ExprError(begin, "unclosed string");
-      pos++;
-      return { kind: "literal", value, loc };
+      const string = readString(source, pos, false);
+      if (string === undefined) throw new ExprError(begin, "unclosed string");
+      pos = string.end;
+      return { kind: "literal", value: string.value, loc };
     }
     if (c === "-" || (c !== undefined && /[0-9]/.test(c))) {
       return { kind: "literal", value: parseNumber(), loc };
     }
     if (c === "(") {
       pos++;
-      const inner = parseOr();
+      parens++;
+      const inner = parseExpression();
       const close = peekSymbol(")");
       if (close === undefined) throw new ExprError(pos, "missing `)`");
+      parens--;
       pos = close;
       return inner;
     }
@@ -129,6 +130,12 @@ export const parseExpr = (
       if (first === "true") return { kind: "literal", value: true, loc };
       if (first === "false") return { kind: "literal", value: false, loc };
       if (first === "null") return { kind: "literal", value: null, loc };
+      if (first === "if") {
+        throw new ExprError(
+          begin,
+          "wrap an inline `if` in parentheses here, like `(if cond then a else b)`",
+        );
+      }
       throw new ExprError(begin, `expected an expression before \`${first}\``);
     }
     return { kind: "path", segments, loc };
@@ -219,8 +226,31 @@ export const parseExpr = (
     }
   };
 
+  /** Parses `if test then a else if test then b else c`. `else` is optional. */
+  const parseConditional = (): Expr => {
+    count();
+    skipSpaces();
+    const loc = locate(pos);
+    pos += 2;
+    const test = parseOr();
+    const then = peekWord();
+    if (then?.word !== "then") {
+      throw new ExprError(pos, "an inline `if` needs `then`, like `if cond then a else b`");
+    }
+    pos = then.next;
+    const consequent = parseOr();
+    const otherwise = peekWord();
+    if (otherwise?.word !== "else")
+      return { kind: "cond", test, consequent, alternate: undefined, loc };
+    pos = otherwise.next;
+    const alternate = peekWord()?.word === "if" ? parseConditional() : parseOr();
+    return { kind: "cond", test, consequent, alternate, loc };
+  };
+
+  const parseExpression = (): Expr => (peekWord()?.word === "if" ? parseConditional() : parseOr());
+
   try {
-    const expr = parseOr();
+    const expr = parseExpression();
     return { ok: true, expr, end: pos };
   } catch (error) {
     if (error instanceof ExprError) {

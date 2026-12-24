@@ -116,14 +116,14 @@ The only values that can be output as unescaped HTML are values with the platfor
 
 All loop counts and recursion depths must have statically known upper bounds at registration time.
 
-- An `each` block may only iterate over lists whose maximum length is known from the data definition (data fields, list props, or filtered lists derived from them), or ranges with literal integer bounds such as `1..5`. Ranges with data-dependent bounds (such as Liquid's `(1..n)`) are excluded.
+- An `each` block may only iterate over lists whose maximum length is known from the data definition (data fields, list props, arrays built with `let`, or filtered lists derived from them), or ranges with literal integer bounds such as `1..5`. Ranges with data-dependent bounds (such as Liquid's `(1..n)`) are excluded.
 - Only direct self-recursion of a component is allowed. A recursive component must declare a maximum depth in its definition, at most 32. When that depth is reached, the engine stops emitting deeper invocations. Mutual recursion across components or templates is excluded.
 
 When the platform accepts a template registration, the checker computes an upper bound on rendering operations from the number of structural nodes, list `maxItems` bounds, range lengths, and component recursion depth limits. For lists passed through shrinking filters (such as `take`), the filter's output length bound is used. The platform rejects templates whose computed bound exceeds the allowed limit. The engine also counts operations during rendering and aborts if the limit is exceeded. Because the operation count does not depend on server load, it is identical for the same template and data every time.
 
 Output size cannot be computed at registration time because string fields have no length bound. The engine counts emitted UTF-16 code units during rendering and aborts if the output length limit is exceeded.
 
-Loominate provides the following default limits, which the platform can override. Defaults are chosen with ample headroom for typical views. Structural nodes are output-format structural nodes (such as HTML elements or JSON `object` nodes) and component invocations. Nesting depth and node count are measured on the template's written structure, excluding expansion from recursion. An `else if` branch is counted at the same nesting level as its `if`; `else { if ... }` counts as one level deeper. Component bodies are counted inside their definitions. Nesting of component invocations also counts toward the nesting depth limit. The checker and engine inspect and compile each component body per distinct combination of prop types. Because the number of combinations can grow exponentially with nested invocations, the total count of body nodes, attributes, expression values/operators/filters, and props across all type combinations is also bounded by the operation limit. Recursive output is bounded by the operation limit.
+Loominate provides the following default limits, which the platform can override. Defaults are chosen with ample headroom for typical views. Structural nodes are output-format structural nodes (such as HTML elements or JSON `object` nodes) and component invocations. Building values in a `let` declaration counts toward the operation limit; nesting inside a `let` value counts toward the nesting depth limit, and its `object` and `array` nodes count toward the structural node limit. Nesting depth and node count are measured on the template's written structure, excluding expansion from recursion. An `else if` branch is counted at the same nesting level as its `if`; `else { if ... }` counts as one level deeper. Component bodies are counted inside their definitions. Nesting of component invocations also counts toward the nesting depth limit. The checker and engine inspect and compile each component body per distinct combination of prop types. Because the number of combinations can grow exponentially with nested invocations, the total count of body nodes, attributes, expression values/operators/filters, and props across all type combinations is also bounded by the operation limit. Recursive output is bounded by the operation limit.
 
 The parser, checker, and engine traverse syntax trees recursively. To bound stack consumption, the parser accepts at most 256 levels of nesting and `else if` chains (counting each `else if` branch as one additional level) and at most 256 values, `not` operators, and filters in a single expression. This limit is well above the configurable limits and cannot be changed by the platform.
 
@@ -152,7 +152,7 @@ The language keeps the number of syntax constructs small and provides one way to
 
 ### 9. Suggesting Alternatives
 
-Anything a template author needs to render should be expressible directly in the language or via a supported alternative. When a template uses a construct excluded by Principles 2–8, the checker returns an alternative that achieves the same result alongside the error. For example, for a range with a data-dependent bound, it suggests having the platform pass a list; for arithmetic, it suggests passing a precomputed value or using a built-in filter. For constructs forbidden by Principle 3 (`<script>` elements, event handler attributes, etc.), it does not suggest an in-template workaround and instead points to a platform component or separate CSS/JavaScript files.
+Anything a template author needs to render should be expressible directly in the language or via a supported alternative. When a template uses a construct excluded by Principles 2–8, the checker returns an alternative that achieves the same result alongside the error. For example, for a range with a data-dependent bound, it suggests having the platform pass a list; for arithmetic, sorting, summing, or grouping, it suggests passing a precomputed value or using a built-in filter; for a conditional component prop, it suggests `prop=(if cond then a else b)`. Error messages for language constructs include the corrected way to write the code. For constructs forbidden by Principle 3 (`<script>` elements, event handler attributes, etc.), it does not suggest an in-template workaround and instead points to a platform component or separate CSS/JavaScript files.
 
 Styling and interactivity are handled by CSS and JavaScript and are out of scope for the language. For HTML output, templates emit structure and values, using classes and attributes to connect to CSS and JavaScript supplied by the platform or template author.
 
@@ -173,7 +173,7 @@ Cloudflare Workers does not allow generating code from strings via `eval` or `ne
 
 ### Syntax
 
-Templates represent nesting by wrapping the children of structural nodes and blocks in `{` and `}`. Node syntax varies by output format; this section describes HTML (see "Output Formats" for others). An element is written as `element.class(attr=expr attr="value")`; omitting the element name defaults to `div`. Strings are wrapped in `"`, and value output is written as `=expr`. Conditionals use `if cond { } else if cond { } else { }`, and loops use `each name in list { } else { }`. The `else` branch of `each` runs when the list is empty. Replacing the list with a literal integer range such as `1..5` iterates over each integer in the range. Components are defined at the top level as `component Name(props, ...) { }` and placed as `Name(prop=expr)`. A self-recursive component declares its depth limit as `component Name(props, ...) depth maxDepth { }` (Principle 4).
+Templates represent nesting by wrapping the children of structural nodes and blocks in `{` and `}`. Node syntax varies by output format; this section describes HTML (see "Output Formats" for others). An element is written as `element.class(attr=expr attr="value")`; omitting the element name defaults to `div`. Attribute lists inside `( )` may span multiple lines, and expressions inside parentheses may also span multiple lines. Strings are wrapped in `"`, and value output is written as `=expr`. In every string (text nodes, quoted attribute values, string literals in expressions, and data-form keys and strings), `\"` stands for `"` and `\\` stands for `\`; any other backslash is kept as written. Conditionals use `if cond { } else if cond { } else { }`, and loops use `each name in list { } else { }`. The `else` branch of `each` runs when the list is empty. Replacing the list with a literal integer range such as `1..5` iterates over each integer in the range. Components are defined at the top level as `component Name(props, ...) { }` and placed as `Name(prop=expr)`. A self-recursive component declares its depth limit as `component Name(props, ...) depth maxDepth { }` (Principle 4).
 
 ```text
 ul.works {
@@ -199,6 +199,40 @@ Reasons for choosing this notation:
 
 Template files use the `.loom` extension.
 
+Any attribute of an element may be followed by `if cond`; the attribute is written only when the condition is true. The condition narrows nothing outside the attribute. Component props cannot be conditional, because a component needs every prop; the checker reports `component/conditional-prop` and suggests `prop=(if cond then a else b)`.
+
+```text
+a(href=item.url class="is-active" if item.current aria-current="page" if item.current)
+button(disabled if work.soldOut)
+```
+
+`class` may be written several times on one element, including together with the `.name` shorthand. Values are joined with single spaces in written order; omitted parts (false conditions, `null` values, and empty strings) are skipped, and if no part remains the attribute is not written. Writing any other attribute twice is still an error.
+
+```text
+li.item(class=(if item.current then "is-active" else "is-inactive"))
+```
+
+`let name = value` defines a named value in any output format. The value is an expression, `object { }`, or `array { }`. Inside `object { }` and `array { }`, the syntax is the same as the data form (members `"key": value`, values `=expr` and strings, nested `object { }` and `array { }`, `if`, `each`, and `let`), except that `=expr` may have any type, including objects and lists, so existing lists can be filtered and reshaped without new concepts.
+
+```text
+let featured = array { each w in works { if w.featured { =w } } }
+let links = array { each w in works { object { "title": =w.title "url": =w.url } } }
+let titles = array { each w in works { =w.title } }
+let menu = array {
+  object { "label": "Home" "url": "/" }
+  object { "label": "Books" "url": "/books" }
+}
+```
+
+- Elements and component placements cannot be written inside a `let` value (`let/context`).
+- A `let` name is visible to the nodes after the `let` in the same block and to their descendants. A top-level `let` is visible to the rest of the template, but not inside component bodies (see "Component Scope").
+- A `let` name cannot repeat a name already visible (data fields, props, common values, `each` items, `loop`, or other `let` names); the checker reports `let/duplicate`.
+- A `let` cannot refer to itself or to later names, because they are not in scope yet. There is no recursion, so evaluation always ends. The value is computed once when the `let` is reached and cannot be reassigned, keeping output deterministic.
+- Types are inferred from the value. In an object, a member written in only some `if` branches is nullable. All items of an array must have the same type (`let/item-type`).
+- A string written in a `let` value that is a relative URL has the type of a URL, so it can be used in URL attributes like a quoted URL attribute value. Absolute URLs must come from data fields with `format: "uri"`. When items or branches have strings with different formats, the merged type has no format.
+- The maximum item count of a built array is computed from its structure: each written item counts 1, an `if` counts the larger branch, and an `each` counts the list's maximum length times its body. Therefore `each` over a built list has a known bound (Principle 4).
+- Sorting, summing, and grouping remain the platform's job (Principle 5); the checker's messages point to passing precomputed values.
+
 ### Expressions
 
 Expressions may only contain value references (data fields, props, common values, and engine-provided values), literals, comparisons, logical operators, and filters provided by the language. Each filter has fixed input and output types. The language has no syntax for defining functions or calling arbitrary functions (Principles 4, 5, and 8), and no arithmetic operators. Business calculations are performed by the platform (Principle 5).
@@ -206,6 +240,16 @@ Expressions may only contain value references (data fields, props, common values
 - Comparisons are `==`, `!=`, `<`, `<=`, `>`, `>=`; logical operators are `and`, `or`, `not`. Ordering comparisons are only allowed between numbers.
 - `value ?? fallback` returns `fallback` when `value` is `null`. If `fallback` is non-nullable, the result is non-nullable. `??` is only allowed on strings, numbers, and booleans; use `if` to branch on lists and objects. Chaining `a ?? b ?? c` returns the first non-null value from left to right. Each operand must match the output context type. In text bodies, each operand is escaped according to its own type and evaluated only once. Outside text bodies, all operands must share the same type and HTML flag.
 - Filters are written as `value | name` or `value | name(literal, ...)` and apply left to right when chained. Filter arguments must be literals.
+- An inline conditional expression is written as `if cond then a else if cond2 then b else c`, with any number of `else if` branches. The `else` branch is optional; when every condition is false and there is no `else`, the value is `null`. The value after `then` cannot itself be an unparenthesized inline `if` (write `then (if ...)`). Facts learned from a condition apply to its `then` value exactly as in `if` blocks (so `if work.price then work.price else "Free"` is valid for a nullable `work.price`). `if`, `then`, and `else` are keywords inside expressions. When the whole `=expr` of a value output is an inline conditional, each branch is checked and output as its own value output, so branches may mix strings, numbers, and HTML values; a missing `else` outputs nothing (in the data form it outputs `null`, and in the table form an empty cell). Everywhere else (attributes, props, `let`, filter inputs, and `??` operands), all non-null branches must have the same type, the same HTML flag, and the same `format`; otherwise the checker reports `type/conditional-kind` or `type/conditional-html`.
+
+```text
+span.stock { =if work.stock == 0 then "Sold out" else if work.stock < 5 then "Few left" else "In stock" }
+p(class=(
+  if work.stock == 0 then "is-sold-out"
+  else if work.stock < 5 then "is-few"
+  else "is-available"
+)) { ... }
+```
 
 Built-in filters:
 
@@ -223,7 +267,11 @@ Values needed for display inside loops are provided by the engine via `loop`, wh
 
 ### Null Handling
 
-A nullable field may only be referenced inside an `if` block that checks it is non-null. Outside such a block, it may only be used with `??` supplying a fallback. Any other reference is reported as an error by the checker (Principle 2). The same rule applies to results of filters that may return `null`, such as `first`. In a value position of the data form (for example, a JSON member value or array item), a nullable field may be output without a guard; a `null` value is output as the format's null (`null` in JSON), because the data form has a null value and does not produce broken output, whereas in HTML, CSV, and text a `null` would silently produce an empty string. Objects and arrays still cannot be output as a single value.
+A nullable field may only be referenced inside an `if` block or inline conditional branch that checks it is non-null. Outside such a guard, it may only be used with `??` supplying a fallback, or directly as an attribute value. Any other reference is reported as an error by the checker (Principle 2). The same rule applies to results of filters that may return `null`, such as `first`. In a value position of the data form (for example, a JSON member value or array item), a nullable field may be output without a guard; a `null` value is output as the format's null (`null` in JSON), because the data form has a null value and does not produce broken output, whereas in HTML, CSV, and text body text a `null` would silently produce an empty string. Objects and arrays still cannot be output as a single value.
+
+When an attribute value is `null` at render time, the attribute is not written. Therefore, a nullable value is allowed directly as an attribute value (including URL attributes) without a guard, because an absent attribute is valid HTML. Accessing a property of a nullable object still requires a guard. In body text, a nullable value is still an error. Props of platform components still accept only non-null strings and numbers, because the platform renders them.
+
+Booleans are allowed as attribute values (not in URL attributes). In HTML, for the boolean attributes defined by the HTML Standard (`allowfullscreen`, `alpha`, `async`, `autofocus`, `autoplay`, `checked`, `controls`, `customelementregistry`, `default`, `defer`, `disabled`, `formnovalidate`, `headingreset`, `inert`, `ismap`, `itemscope`, `loop`, `multiple`, `muted`, `nomodule`, `novalidate`, `open`, `playsinline`, `readonly`, `required`, `reversed`, `selected`, `shadowrootclonable`, `shadowrootcustomelementregistry`, `shadowrootdelegatesfocus`, `shadowrootserializable`, `switch`) and for `hidden`, `true` writes the attribute without a value and `false` omits it. `hidden` is included because `hidden="false"` would still hide the element. For every other attribute (such as `aria-expanded` or `data-*`), a boolean is written as `"true"` or `"false"`. In tree formats other than HTML, booleans are always written as `"true"` or `"false"`.
 
 ### Discriminated Union Field Access
 
@@ -231,7 +279,7 @@ When a field is an `anyOf` of objects, only fields present in every member with 
 
 ### Component Scope
 
-Components are defined inside a template and placed within the same template. A component can only access its own props and common values. Therefore, given the same common values and props, a component produces the same output regardless of where it is placed (Principle 7). When a recursive component is invoked with different prop types in multiple locations, the engine compiles a separate IR for each prop type combination.
+Components are defined inside a template and placed within the same template. A component can only access its own props and common values; a top-level `let` is not visible inside component bodies. Therefore, given the same common values and props, a component produces the same output regardless of where it is placed (Principle 7). When a recursive component is invoked with different prop types in multiple locations, the engine compiles a separate IR for each prop type combination.
 
 ## Output Formats
 

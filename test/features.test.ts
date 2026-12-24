@@ -589,9 +589,9 @@ describe("review 3 findings", () => {
   });
 
   test("checks all-null ?? for its output position", () => {
-    expect(setup('a(href=null ?? null) { "x" }', schemaOf({})).codes).toContain(
-      "type/url-required",
-    );
+    expect(setup("p { =null ?? null }", schemaOf({})).codes).toContain("type/nullable");
+    // A null attribute value omits the attribute.
+    expect(setup('a(href=null ?? null) { "x" }', schemaOf({})).codes).toEqual([]);
   });
 
   test("disallows mixing different types in ?? outside body text", () => {
@@ -642,8 +642,9 @@ describe("review 4 findings", () => {
       "ht\ttps://evil.example/a.png",
       "ht\ntps://evil.example/a.png",
       "/\t/evil.example/a.png",
-      "\\\\evil.example/a.png",
-      "https:\\\\evil.example/a.png",
+      // `\\` in a template string stands for one backslash.
+      "\\\\\\\\evil.example/a.png",
+      "https:\\\\\\\\evil.example/a.png",
     ]) {
       expect(codes(src)).toEqual(["security/external-resource"]);
     }
@@ -1326,9 +1327,10 @@ describe("review 11 findings", () => {
   test("checks null literals against their output position", () => {
     const schema = schemaOf({ s: str() });
     expect(setup("=null", schema).codes).toContain("type/nullable");
-    expect(setup("img(src=null alt=s)", schema).codes).toContain("type/nullable");
+    // A null attribute value omits the attribute.
+    expect(setup("img(src=null alt=s)", schema).codes).toEqual([]);
     expect(setup("each x in null { =x }", schema).codes).toContain("type/nullable");
-    expect(setup("component C(x) { a(href=x) { =s } }\nC(x=null)", schema).codes).not.toEqual([]);
+    expect(setup("component C(x) { p { =x } }\nC(x=null)", schema).codes).not.toEqual([]);
   });
 
   test("disallows join on a list that may contain null", () => {

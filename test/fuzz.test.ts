@@ -88,6 +88,9 @@ const randomData = (r: Random) => ({
   })),
 });
 
+/** Counter for unique `let` names in generated templates. */
+let letNames = 0;
+
 /** Generates HTML templates from the grammar, mostly valid against `schema`. */
 const htmlTemplate = (r: Random, depth: number, scope: "root" | "item"): string => {
   const field = (): string => (scope === "item" ? r.pick(["i.s", "s", "n"]) : r.pick(["s", "n"]));
@@ -96,7 +99,7 @@ const htmlTemplate = (r: Random, depth: number, scope: "root" | "item"): string 
   const parts: string[] = [];
   const count = 1 + r.int(3);
   for (let k = 0; k < count; k++) {
-    const choice = depth <= 0 ? r.int(3) : r.int(10);
+    const choice = depth <= 0 ? r.int(3) : r.int(13);
     switch (choice) {
       case 0:
         parts.push(`=${field()}`);
@@ -126,8 +129,37 @@ const htmlTemplate = (r: Random, depth: number, scope: "root" | "item"): string 
             : `span { =${r.pick(["i.s", "s"])} | ${r.pick(["upcase", "strip", "truncate(3)"])} }`,
         );
         break;
+      case 7:
+        {
+          const test = nullable();
+          parts.push(
+            `span { =if ${test} then ${test} else if ${field()} then ${field()} else "none" }`,
+          );
+        }
+        break;
       case 8:
         parts.push(`Card(x=${field()})`);
+        break;
+      case 10:
+        parts.push(
+          `p.c(class=${nullable()} class="d" if ${nullable()} title=${field()} if ${nullable()} data-x=${nullable()} hidden=(if ${nullable()} then true else false)) { ${htmlTemplate(r, depth - 1, scope)} }`,
+        );
+        break;
+      case 11:
+        {
+          const name = `v${letNames++}`;
+          parts.push(
+            `div { let ${name} = array { each j in l { if j.o { =j } } } each w in ${name} { a(href=w.u) { =w.o ?? w.s } } }`,
+          );
+        }
+        break;
+      case 12:
+        {
+          const name = `v${letNames++}`;
+          parts.push(
+            `div { let ${name} = object { "t": =${field()} "o": =${nullable()} } p(title=${name}.o) { =${name}.t } }`,
+          );
+        }
         break;
       case 9:
         parts.push(`Rec(x=${field()})`);
@@ -220,6 +252,36 @@ describe("HTML output", () => {
       expect(output).not.toMatch(/src="\s*java\s*script:/i);
     },
   );
+});
+
+describe("inline if and let", () => {
+  test.each(SEEDS)("seed %i: an inline if outputs the same as an if block", (seed) => {
+    const r = createRandom(seed);
+    const data = randomData(r);
+    const inline = renderChecked("p { =if o then o else if n > 1 then n else s }", "html", data);
+    const block = renderChecked(
+      "p { if o { =o } else { if n > 1 { =n } else { =s } } }",
+      "html",
+      data,
+    );
+    expect(inline).toBe(block);
+  });
+
+  test.each(SEEDS)("seed %i: a list built by let outputs the same as its source", (seed) => {
+    const r = createRandom(seed);
+    const data = randomData(r);
+    const built = renderChecked(
+      'let xs = array { each i in l { if i.o { object { "s": =i.s "o": =i.o } } } }\narray { each x in xs { array { =x.s =x.o } } }',
+      "json",
+      data,
+    );
+    const direct = renderChecked(
+      "array { each i in l { if i.o { array { =i.s =i.o } } } }",
+      "json",
+      data,
+    );
+    expect(built).toBe(direct);
+  });
 });
 
 describe("JSON output", () => {

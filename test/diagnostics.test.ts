@@ -140,6 +140,71 @@ const CASES: readonly Case[] = [
       },
     },
   },
+  // Inline `if`, conditional attributes, and `let`
+  { code: "syntax/let", bad: "let = title", good: "let t = title\np { =t }" },
+  {
+    code: "syntax/expression",
+    bad: "p { =if count > 0 title }",
+    good: 'p { =if count > 0 then title else "none" }',
+  },
+  {
+    code: "syntax/expression",
+    bad: 'p { =if count > 0 then if count > 1 then "a" else "b" }',
+    good: 'p { =if count > 0 then (if count > 1 then "a" else "b") }',
+  },
+  { code: "let/duplicate", bad: "let title = count", good: "let n = count" },
+  {
+    code: "let/duplicate",
+    bad: "each t in tags { let t = title }",
+    good: "each t in tags { let u = t\np { =u } }",
+  },
+  {
+    code: "let/item-type",
+    bad: 'let xs = array { "a" =count }',
+    good: 'let xs = array { "a" =title }',
+  },
+  {
+    code: "let/item-type",
+    bad: 'let xs = array { object { "a": "x" } object { "b": "y" } }',
+    good: 'let xs = array { object { "a": "x" } object { "a": "y" } }',
+  },
+  {
+    code: "let/context",
+    bad: "component Card() { }\nlet xs = array { Card() }",
+    good: 'component Card() { }\nlet xs = array { "card" }\nCard()',
+  },
+  { code: "syntax/item", bad: "let xs = array { p { } }", good: 'let xs = array { "p" }' },
+  {
+    code: "structure/context",
+    bad: 'let xs = array { "a": "b" }',
+    good: 'let xs = array { object { "a": "b" } }',
+  },
+  {
+    code: "structure/duplicate-key",
+    bad: 'let o = object { "a": "x" "a": "y" }',
+    good: 'let o = object { "a": "x" "b": "y" }',
+  },
+  {
+    code: "type/conditional-kind",
+    bad: "p(title=(if title then title else count)) { }",
+    good: 'p(title=(if title then title else "none")) { }',
+  },
+  {
+    code: "type/conditional-html",
+    bad: "component C(x) { p { =x } }\nC(x=(if count > 0 then body else title))",
+    good: "component C(x) { p { =x } }\nC(x=(if count > 0 then body else body))",
+  },
+  {
+    code: "component/conditional-prop",
+    bad: "component C(x) { p { =x } }\nC(x=title if count > 0)",
+    good: 'component C(x) { p { =x } }\nC(x=(if count > 0 then title else ""))',
+  },
+  {
+    code: "component/conditional-prop",
+    bad: "Widget(id=title if count > 0)",
+    good: "Widget(id=title)",
+    options: widget,
+  },
 ];
 
 describe("each diagnostic code is reported for its mistake only", () => {

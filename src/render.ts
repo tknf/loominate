@@ -55,6 +55,7 @@ const toDataValue = (v: unknown): DataValue =>
   typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : null;
 
 type Container = { readonly t: "object" | "array"; n: number };
+type BuildFrame = { readonly c: unknown[] | Record<string, unknown>; key: string | undefined };
 
 const compare = (l: unknown, r: unknown, test: (a: number, b: number) => boolean): boolean =>
   typeof l === "number" && typeof r === "number" && test(l, r);
@@ -81,6 +82,10 @@ class Renderer {
   readonly containers: Container[] = [];
   /** Table form: the number of cells of the current row. */
   cellIndex = 0;
+  /** Containers of the value a `let` is building. A new `let` starts a new stack. */
+  build: BuildFrame[] = [];
+  /** The value built so far by the innermost `let`. */
+  built: unknown = null;
   count = 0;
   out = "";
 
@@ -159,6 +164,8 @@ class Renderer {
         }
         break;
       }
+      case "cond":
+        return truthy(this.evaluate(e.t)) ? this.evaluate(e.a) : this.evaluate(e.b);
       case "range": {
         // Abort before allocating the range array if its length alone exceeds the limit.
         const length = Math.max(0, e.to - e.from + 1);
@@ -223,6 +230,81 @@ class Renderer {
     if (format.base !== "data" || top === undefined || top.t !== "array") return;
     this.write(format.item(containers.length, top.n));
     top.n++;
+  }
+
+  /** Adds a value to the innermost container being built. */
+  put(v: unknown): void {
+    const top = this.build[this.build.length - 1];
+    if (top === undefined) this.built = v;
+    else if (Array.isArray(top.c)) top.c.push(v);
+    else if (top.key !== undefined) {
+      // `defineProperty` keeps a key such as `__proto__` an own property.
+      Object.defineProperty(top.c, top.key, { value: v, enumerable: true, writable: true });
+      top.key = undefined;
+    }
+  }
+
+  /** Runs an instruction that builds a `let` value. Kept out of `run` to keep its loop small. */
+  buildOp(op: Extract<Op, { k: "lb" | "bo" | "bc" | "bk" | "bv" }>): void {
+    switch (op.k) {
+      case "lb": {
+        const outer = this.build;
+        const outerBuilt = this.built;
+        this.build = [];
+        this.built = null;
+        this.run(op.body);
+        this.slots[op.slot] = this.built;
+        this.build = outer;
+        this.built = outerBuilt;
+        break;
+      }
+      case "bo": {
+        const c = op.t === "object" ? {} : [];
+        this.put(c);
+        this.build.push({ c, key: undefined });
+        break;
+      }
+      case "bc":
+        this.build.pop();
+        break;
+      case "bk": {
+        const top = this.build[this.build.length - 1];
+        if (top !== undefined) top.key = op.name;
+        break;
+      }
+      case "bv":
+        this.put(this.evaluate(op.e) ?? null);
+        break;
+    }
+  }
+
+  /** Writes an attribute whose value may be null or a boolean. */
+  attribute(op: Extract<Op, { k: "at" }>): void {
+    const v = this.evaluate(op.e);
+    if (v === undefined || v === null) return;
+    if (typeof v === "boolean") {
+      if (!op.bool) this.write(` ${op.name}="${String(v)}"`);
+      else if (v) this.write(` ${op.name}`);
+      return;
+    }
+    if (typeof v !== "string" && typeof v !== "number") return;
+    this.write(` ${op.name}="`);
+    this.emit(v, op.esc);
+    this.write('"');
+  }
+
+  /** Writes a `class` attribute joined from parts, skipping null, false, and empty parts. */
+  classes(op: Extract<Op, { k: "cl" }>): void {
+    let joined = "";
+    for (const part of op.parts) {
+      const v = this.evaluate(part);
+      const s = typeof v === "string" ? v : typeof v === "number" ? String(v) : "";
+      if (s === "") continue;
+      joined = joined === "" ? s : `${joined} ${s}`;
+    }
+    if (joined !== "" && this.escapeAttr !== undefined) {
+      this.write(` class="${this.escapeAttr(joined)}"`);
+    }
   }
 
   each(op: Extract<Op, { k: "each" }>): void {
@@ -356,6 +438,22 @@ class Renderer {
           break;
         case "call":
           this.call(op);
+          break;
+        case "at":
+          this.attribute(op);
+          break;
+        case "cl":
+          this.classes(op);
+          break;
+        case "lv":
+          this.slots[op.slot] = this.evaluate(op.e);
+          break;
+        case "lb":
+        case "bo":
+        case "bc":
+        case "bk":
+        case "bv":
+          this.buildOp(op);
           break;
         case "pc": {
           const renderer = ownValue(this.options.platform, op.name);

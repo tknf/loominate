@@ -1,4 +1,5 @@
 import type { Attr, Diagnostic, Expr, Loc, Node } from "./ast.ts";
+import { letSchema, type LetHooks } from "./let-schema.ts";
 import { isComponentTag } from "./html.ts";
 import { BUILTIN_FILTERS, toFilterDefinition, type PlatformFilter } from "./filters.ts";
 import { coalesceOperands } from "./expr.ts";
@@ -62,7 +63,11 @@ export type CheckOptions = {
 };
 
 /** Output position. Each position permits a different set of types. */
-type Position = "test" | "text" | "attr" | "url" | "list" | "prop" | "data";
+/**
+ * `attr` and `url` accept null, which omits the attribute, and `attr` accepts booleans.
+ * `platform` is a prop of a platform component, which accepts only strings and numbers.
+ */
+type Position = "test" | "text" | "attr" | "url" | "list" | "prop" | "data" | "platform";
 
 /** Expression type paired with the key used for null narrowing. */
 type Resolved = Described & { readonly key: string };
@@ -261,7 +266,7 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
                   ? exprSize(node.expr)
                   : node.kind === "struct"
                     ? count(node.children)
-                    : node.kind === "entry"
+                    : node.kind === "entry" || node.kind === "let"
                       ? count([node.value])
                       : 0),
         0,
@@ -324,21 +329,25 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
       position !== "test" &&
       position !== "prop" &&
       position !== "data" &&
+      position !== "attr" &&
+      position !== "url" &&
       current.nullable &&
       !guards.has(key)
     ) {
       report(
         "type/nullable",
-        `${label} may be null; check it with \`if\` or provide a fallback with \`??\``,
+        key === ""
+          ? "this expression may be null; check it with `if` or provide a fallback with `??`"
+          : `${label} may be null; write \`if ${key} { =${key} }\` or \`=${key} ?? "..."\``,
         loc,
       );
     }
     switch (position) {
-      case "text":
       case "attr":
+        if (current.kind === "boolean" || current.kind === "null") break;
         if (current.kind !== "string" && current.kind !== "number") {
           report("type/not-printable", `${label} is ${current.kind} and cannot be printed`, loc);
-        } else if (position === "attr" && isHtml(current.schema)) {
+        } else if (isHtml(current.schema)) {
           report(
             "type/html-in-attribute",
             `${label} is HTML and cannot be printed in an attribute`,
@@ -347,10 +356,23 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
         }
         break;
       case "url":
+        if (current.kind === "null") break;
         if (!(current.kind === "string" && isUri(current.schema))) {
           report(
             "type/url-required",
             `URL attributes only accept fields with \`format: "uri"\` (${label})`,
+            loc,
+          );
+        }
+        break;
+      case "text":
+      case "platform":
+        if (current.kind !== "string" && current.kind !== "number") {
+          report("type/not-printable", `${label} is ${current.kind} and cannot be printed`, loc);
+        } else if (position === "platform" && isHtml(current.schema)) {
+          report(
+            "type/html-in-attribute",
+            `${label} is HTML and cannot be printed in an attribute`,
             loc,
           );
         }
@@ -404,6 +426,8 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
           key: "",
         };
       }
+      case "cond":
+        return resolveConditional(expr, scope, guards, position);
       case "not":
         resolve(expr.operand, scope, guards, "test");
         if (position !== "test")
@@ -661,18 +685,161 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
     return extendDescribed(first, { nullable, key: "" });
   };
 
+  /** Branches of an inline `if` chain, each with the facts known when it is chosen. */
+  const branchesOf = (
+    expr: Extract<Expr, { kind: "cond" }>,
+    scope: Scope,
+    guards: Guards,
+  ): { readonly value: Expr | undefined; readonly guards: Guards }[] => {
+    const branches: { readonly value: Expr | undefined; readonly guards: Guards }[] = [];
+    for (let current: Expr | undefined = expr; ;) {
+      if (current?.kind !== "cond") {
+        branches.push({ value: current, guards });
+        return branches;
+      }
+      resolve(current.test, scope, guards, "test");
+      const facts = guardsOf(current.test, (e) => exprKey(e, scope));
+      branches.push({ value: current.consequent, guards: new Set([...guards, ...facts]) });
+      current = current.alternate;
+    }
+  };
+
+  /**
+   * Resolves the type of an inline `if`. Every branch must fit the position, and the branches that
+   * are not null must have the same type. Without `else`, the value can be null.
+   */
+  const resolveConditional = (
+    expr: Extract<Expr, { kind: "cond" }>,
+    scope: Scope,
+    guards: Guards,
+    position: Position,
+  ): Resolved | undefined => {
+    const branches = branchesOf(expr, scope, guards);
+    const resolved: { readonly type: Resolved; readonly guards: Guards }[] = [];
+    let nullable = false;
+    for (const branch of branches) {
+      if (branch.value === undefined) {
+        nullable = true;
+        continue;
+      }
+      const type = resolve(branch.value, scope, branch.guards, position);
+      if (type === undefined || type.kind === "unknown") return undefined;
+      if (type.kind === "null" || (type.nullable && !branch.guards.has(type.key))) nullable = true;
+      if (type.kind !== "null") resolved.push({ type, guards: branch.guards });
+    }
+    const first = resolved[0]?.type;
+    if (first === undefined) {
+      return { kind: "null", nullable: true, schema: { type: "null" }, key: "" };
+    }
+    for (const { type } of resolved) {
+      const sameKind =
+        type.kind === first.kind &&
+        (SCALAR_KINDS.has(type.kind) || type.schema === first.schema) &&
+        type.schema.format === first.schema.format;
+      if (!sameKind) {
+        report(
+          "type/conditional-kind",
+          "the values of an inline `if` must have the same type; for example, write strings in every branch",
+          expr.loc,
+        );
+        return undefined;
+      }
+      if (isHtml(type.schema) !== isHtml(first.schema)) {
+        report(
+          "type/conditional-html",
+          "the values of an inline `if` cannot mix HTML and non-HTML values; use an `if` block instead",
+          expr.loc,
+        );
+        return undefined;
+      }
+    }
+    return extendDescribed(first, { nullable, key: "" });
+  };
+
+  /**
+   * Checks a value output. When the whole value is an inline `if`, each branch is checked as its own
+   * output, so branches may mix types, and a missing `else` outputs nothing.
+   */
+  const checkOutput = (expr: Expr, scope: Scope, guards: Guards): void => {
+    if (expr.kind !== "cond") {
+      resolve(expr, scope, guards, outputPosition);
+      return;
+    }
+    for (const branch of branchesOf(expr, scope, guards)) {
+      if (branch.value !== undefined) checkOutput(branch.value, scope, branch.guards);
+    }
+  };
+
+  /** Type of a value passed on as a whole, nullable when it can be null at this point. */
+  const valueSchema = (expr: Expr, scope: Scope, guards: Guards): JsonSchema | undefined => {
+    const described = resolve(expr, scope, guards, "prop");
+    if (described === undefined) return undefined;
+    if (described.kind === "unknown") return described.schema;
+    const guarded = described.kind !== "null" && (!described.nullable || guards.has(described.key));
+    return guarded ? described.schema : withNull(described.schema);
+  };
+
+  type LetContext = { readonly scope: Scope; readonly guards: Guards };
+  const letHooks: LetHooks<LetContext> = {
+    value: (expr, { scope, guards }) => valueSchema(expr, scope, guards),
+    list: (expr, { scope, guards }) => {
+      const list = resolve(expr, scope, guards, "list");
+      return list?.kind === "array" ? list.schema : undefined;
+    },
+    test: (expr, { scope, guards }) => {
+      resolve(expr, scope, guards, "test");
+      return {
+        scope,
+        guards: new Set([...guards, ...guardsOf(expr, (e) => exprKey(e, scope))]),
+      };
+    },
+    item: ({ scope, guards }, name, schema) => {
+      const inner = new Map(scope);
+      inner.set(name, { id: `${name}#${nextId++}`, schema: schema ?? { description: "unknown" } });
+      inner.set("loop", { id: `loop#${nextId++}`, schema: LOOP_SCHEMA, loop: true });
+      return { scope: inner, guards };
+    },
+    bind: (node, { scope, guards }) => ({ scope: checkLet(node, scope, guards), guards }),
+    report,
+  };
+
+  /** Checks `let` and returns the scope of the nodes after it. */
+  const checkLet = (node: Extract<Node, { kind: "let" }>, scope: Scope, guards: Guards): Scope => {
+    if (scope.has(node.name) || node.name === "loop") {
+      report(
+        "let/duplicate",
+        `\`${node.name}\` is already defined here; choose another name for this \`let\``,
+        node.loc,
+      );
+    }
+    const schema =
+      node.value.kind === "output"
+        ? valueSchema(node.value.expr, scope, guards)
+        : letSchema(node.value, { scope, guards }, letHooks);
+    const inner = new Map(scope);
+    inner.set(node.name, {
+      id: `${node.name}#${nextId++}`,
+      schema: schema ?? { description: "unknown" },
+    });
+    return inner;
+  };
+
   const walk = (
     list: readonly Node[],
-    scope: Scope,
+    outer: Scope,
     guards: Guards,
     componentStack: readonly StackEntry[],
   ): void => {
+    let scope = outer;
     for (const node of list) {
       switch (node.kind) {
         case "text":
           break;
+        case "let":
+          scope = checkLet(node, scope, guards);
+          break;
         case "output":
-          resolve(node.expr, scope, guards, outputPosition);
+          checkOutput(node.expr, scope, guards);
           break;
         case "struct":
           walk(node.children, scope, guards, componentStack);
@@ -782,6 +949,13 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
     }
   };
 
+  /** Checks the condition of `name=value if cond` and returns the facts known for the value. */
+  const conditionGuards = (attr: Attr, scope: Scope, guards: Guards): Guards => {
+    if (attr.when === undefined) return guards;
+    resolve(attr.when, scope, guards, "test");
+    return new Set([...guards, ...guardsOf(attr.when, (e) => exprKey(e, scope))]);
+  };
+
   const checkElement = (
     node: Extract<Node, { kind: "element" }>,
     scope: Scope,
@@ -807,7 +981,8 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
     const seen = new Set<string>();
     for (const attr of node.attrs) {
       const name = attr.name.toLowerCase();
-      if (seen.has(name)) {
+      // `class` may be written several times; its values are joined.
+      if (seen.has(name) && name !== "class") {
         report("structure/duplicate-attribute", `duplicate attribute ${attr.name}`, attr.loc);
       }
       seen.add(name);
@@ -827,13 +1002,14 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
         );
         continue;
       }
+      const valueGuards = conditionGuards(attr, scope, guards);
       if (attr.value.kind === "static") {
         reportQuotedExpression(attr);
         checkStaticUrl(tag, name, attr);
         checkCssUrl(name, attr);
         continue;
       }
-      resolve(attr.value.expr, scope, guards, URL_ATTRIBUTES.has(name) ? "url" : "attr");
+      resolve(attr.value.expr, scope, valueGuards, URL_ATTRIBUTES.has(name) ? "url" : "attr");
     }
     if (tag === "template" && node.attrs.length > 0) {
       report(
@@ -871,8 +1047,9 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
         report("structure/duplicate-attribute", `duplicate attribute ${attr.name}`, attr.loc);
       }
       seen.add(attr.name);
+      const valueGuards = conditionGuards(attr, scope, guards);
       if (attr.value.kind === "static") reportQuotedExpression(attr);
-      else resolve(attr.value.expr, scope, guards, "attr");
+      else resolve(attr.value.expr, scope, valueGuards, "attr");
     }
     walk(node.children, scope, guards, componentStack);
   };
@@ -891,6 +1068,13 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
         report("structure/duplicate-attribute", `duplicate prop \`${attr.name}\``, attr.loc);
       }
       names.add(attr.name);
+      if (attr.when !== undefined) {
+        report(
+          "component/conditional-prop",
+          `a prop cannot be conditional, because ${node.tag} needs every prop; write \`${attr.name}=(if cond then a else b)\``,
+          attr.loc,
+        );
+      }
     }
     const platform = ownValue(options.platformComponents, node.tag);
     if (platform !== undefined && format.base !== "tree") {
@@ -907,7 +1091,7 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
         if (!platform.props.includes(attr.name)) {
           report("component/unknown-prop", `${node.tag} has no prop \`${attr.name}\``, attr.loc);
         } else if (attr.value.kind === "expr") {
-          resolve(attr.value.expr, scope, guards, "attr");
+          resolve(attr.value.expr, scope, guards, "platform");
         }
       }
       for (const prop of platform.props) {
@@ -1140,6 +1324,7 @@ const checkShape = (
           visit(node.children, depth + 1);
           break;
         case "entry":
+        case "let":
           visit([node.value], depth);
           break;
         case "component":
@@ -1174,6 +1359,7 @@ const placementsIn = (list: readonly Node[], out: Set<string>): Set<string> => {
         placementsIn(node.children, out);
         break;
       case "entry":
+      case "let":
         placementsIn([node.value], out);
         break;
       case "component":
@@ -1246,7 +1432,7 @@ const checkComponentNesting = (
         collect(node.alternate);
       } else if (node.kind === "struct") {
         collect(node.children);
-      } else if (node.kind === "entry") {
+      } else if (node.kind === "entry" || node.kind === "let") {
         collect([node.value]);
       }
     }
@@ -1277,5 +1463,12 @@ const exprSize = (expr: Expr): number => {
       return 1 + exprSize(expr.left) + exprSize(expr.right);
     case "filter":
       return 1 + exprSize(expr.input);
+    case "cond":
+      return (
+        1 +
+        exprSize(expr.test) +
+        exprSize(expr.consequent) +
+        (expr.alternate === undefined ? 0 : exprSize(expr.alternate))
+      );
   }
 };

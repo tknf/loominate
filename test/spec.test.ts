@@ -281,3 +281,175 @@ describe("Principles", () => {
     expect(output(source, schema, data)).toBe(output(source, schema, data));
   });
 });
+
+describe("Syntax: strings, attributes, and let", () => {
+  const bool: JsonSchema = { type: "boolean", description: "b" };
+  const schema = object({
+    title: str(),
+    open: bool,
+    current: nullable(str()),
+    works: list(object({ title: str(), url: uri, featured: bool })),
+  });
+  const data = {
+    title: "T",
+    open: true,
+    current: null,
+    works: [
+      { title: "A", url: "/a", featured: false },
+      { title: "B", url: "/b", featured: true },
+    ],
+  };
+
+  test('\\" and \\\\ stand for a quote and a backslash; other backslashes are kept', () => {
+    expect(output('p { "\\"a\\" \\\\ \\n" }', schema, data)).toBe('<p>"a" \\ \\n</p>');
+  });
+
+  test("attribute lists and expressions in parentheses may span lines", () => {
+    expect(output('p(\n  title=(if open\n    then "a"\n    else "b")\n) { }', schema, data)).toBe(
+      '<p title="a"></p>',
+    );
+  });
+
+  test("an attribute followed by if is written only when the condition is true", () => {
+    const source =
+      'each w in works { a(href=w.url class="is-active" if w.featured aria-current="page" if w.featured) { } }';
+    expect(output(source, schema, data)).toBe(
+      '<a href="/a"></a><a href="/b" class="is-active" aria-current="page"></a>',
+    );
+  });
+
+  test("component props cannot be conditional", () => {
+    expect(codes("component C(x) { p { =x } }\nC(x=title if open)", schema)).toContain(
+      "component/conditional-prop",
+    );
+  });
+
+  test("class may be written several times and joins its values", () => {
+    expect(
+      output('li.item(class=(if open then "is-active" else "is-inactive")) { }', schema, data),
+    ).toBe('<li class="item is-active"></li>');
+    expect(codes('p(id="a" id="b") { }', schema)).toContain("structure/duplicate-attribute");
+  });
+
+  test("the let examples of the document render", () => {
+    const source = `let featured = array { each w in works { if w.featured { =w } } }
+let links = array { each w in works { object { "title": =w.title "url": =w.url } } }
+let titles = array { each w in works { =w.title } }
+let menu = array {
+  object { "label": "Home" "url": "/" }
+  object { "label": "Books" "url": "/books" }
+}
+each w in featured { p { =w.title } }
+each l in links { a(href=l.url) { =l.title } }
+p { =titles | join(",") }
+each m in menu { a(href=m.url) { =m.label } }`;
+    expect(output(source, schema, data)).toBe(
+      '<p>B</p><a href="/a">A</a><a href="/b">B</a><p>A,B</p><a href="/">Home</a><a href="/books">Books</a>',
+    );
+  });
+
+  test("let values cannot contain elements or component placements", () => {
+    expect(codes("let xs = array { p { } }", schema)).toContain("syntax/item");
+    expect(codes("component C() { }\nlet xs = array { C() }", schema)).toContain("let/context");
+  });
+
+  test("a let name is visible after it in the same block, and not in component bodies", () => {
+    expect(codes("if open { let t = title }\np { =t }", schema)).toContain("type/unknown-field");
+    expect(codes("let t = title\ncomponent C() { p { =t } }\nC()", schema)).toContain(
+      "type/unknown-field",
+    );
+  });
+
+  test("a let name cannot repeat a visible name", () => {
+    expect(codes("let title = open", schema)).toContain("let/duplicate");
+    expect(codes("each w in works { let loop = w }", schema)).toContain("let/duplicate");
+  });
+
+  test("a member written in only some branches is nullable, and items share one type", () => {
+    expect(codes('let o = object { if open { "a": "x" } }\np { =o.a }', schema)).toContain(
+      "type/nullable",
+    );
+    expect(codes('let xs = array { "a" =open }', schema)).toContain("let/item-type");
+  });
+
+  test("a relative URL written in a let value can be used in URL attributes", () => {
+    expect(codes('let u = object { "href": "/a" }\na(href=u.href) { }', schema)).toEqual([]);
+    expect(
+      codes('let u = object { "href": "https://example.com" }\na(href=u.href) { }', schema),
+    ).toContain("type/url-required");
+  });
+
+  test("the maximum item count of a built list follows its structure", () => {
+    const limits = { ops: 30 };
+    // 10 works, each giving at most one item: 10 iterations of the second each.
+    const source =
+      "let xs = array { each w in works { if w.featured { =w.title } } }\neach x in xs { p { =x } }";
+    expect(codes(source, schema, { limits })).toContain("limit/ops");
+    expect(codes(source, schema, { limits: { ops: 100 } })).toEqual([]);
+  });
+});
+
+describe("Expressions: inline if", () => {
+  const schema = object({
+    stock: num,
+    price: nullable(num),
+    body: { ...str(), contentMediaType: "text/html" },
+  });
+
+  test("chooses the first true branch, and gives null without else", () => {
+    const source =
+      'p { =if stock == 0 then "Sold out" else if stock < 5 then "Few left" else "In stock" }';
+    expect(output(source, schema, { stock: 3, price: null, body: "" })).toBe("<p>Few left</p>");
+    expect(
+      output('p { =if stock > 5 then "many" }', schema, { stock: 3, price: null, body: "" }),
+    ).toBe("<p></p>");
+  });
+
+  test("the value after then cannot be an unparenthesized inline if", () => {
+    expect(codes('p { =if stock > 0 then if stock > 1 then "a" else "b" }', schema)).toContain(
+      "syntax/expression",
+    );
+  });
+
+  test("facts from the condition apply to the then value", () => {
+    expect(codes('p { =if price then price else "Free" }', schema)).toEqual([]);
+  });
+
+  test("branches of a value output may mix types; elsewhere they must match", () => {
+    expect(codes('p { =if stock > 0 then body else "none" }', schema)).toEqual([]);
+    expect(codes('p(title=(if stock > 0 then stock else "none")) { }', schema)).toContain(
+      "type/conditional-kind",
+    );
+    expect(
+      codes('component C(x) { p { =x } }\nC(x=(if stock > 0 then body else "none"))', schema),
+    ).toContain("type/conditional-html");
+  });
+});
+
+describe("Null Handling: attributes", () => {
+  const bool: JsonSchema = { type: "boolean", description: "b" };
+  const schema = object({ current: nullable(str()), open: bool, cover: nullable(uri) });
+
+  test("a null attribute value omits the attribute, including URL attributes", () => {
+    expect(
+      output('a(aria-current=current href=cover) { "x" }', schema, {
+        current: null,
+        open: true,
+        cover: null,
+      }),
+    ).toBe("<a>x</a>");
+  });
+
+  test("boolean attributes and hidden are written by presence; others as true or false", () => {
+    const data = { current: null, open: false, cover: null };
+    expect(output("div(hidden=open aria-hidden=open) { }", schema, data)).toBe(
+      '<div aria-hidden="false"></div>',
+    );
+    expect(output("input(checked=open)", schema, { ...data, open: true })).toBe("<input checked>");
+  });
+
+  test("booleans are not allowed in URL attributes, and nulls are still errors in body text", () => {
+    expect(codes("a(href=open) { }", schema)).toContain("type/url-required");
+    expect(codes("p { =current }", schema)).toContain("type/nullable");
+  });
+});

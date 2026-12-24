@@ -19,7 +19,9 @@ export type CExpr =
     }
   /** `loop` property for the loop whose item is stored in `slot`. */
   | { readonly k: "lp"; readonly slot: number; readonly p: LoopProperty }
-  | { readonly k: "range"; readonly from: number; readonly to: number };
+  | { readonly k: "range"; readonly from: number; readonly to: number }
+  /** Inline `if`: `a` when `t` is truthy, otherwise `b`. */
+  | { readonly k: "cond"; readonly t: CExpr; readonly a: CExpr; readonly b: CExpr };
 
 /** Output escape mode. */
 /**
@@ -78,6 +80,31 @@ export type Op =
   | { readonly k: "re" }
   /** Text form: a value in a line. */
   | { readonly k: "tv"; readonly e: CExpr }
+  /**
+   * An attribute whose value may be null or a boolean. Null omits the attribute. A boolean is
+   * written as the name alone or omitted when `bool` is true, otherwise as `"true"` or `"false"`.
+   */
+  | {
+      readonly k: "at";
+      readonly name: string;
+      readonly e: CExpr;
+      readonly esc: Escape;
+      readonly bool: boolean;
+    }
+  /** A `class` attribute joined from parts. Null, false, and empty parts are skipped. */
+  | { readonly k: "cl"; readonly parts: readonly CExpr[] }
+  /** `let` with an expression: stores the value in `slot`. */
+  | { readonly k: "lv"; readonly slot: number; readonly e: CExpr }
+  /** `let` with `object { }` or `array { }`: runs `body` to build the value and stores it in `slot`. */
+  | { readonly k: "lb"; readonly slot: number; readonly body: readonly Op[] }
+  /**
+   * Builds a `let` value, like `db`, `de`, `dk`, and `dv` in the data form: `bo` begins an object
+   * or array, `bc` ends it, `bk` sets the key of the next member, and `bv` adds a value of any type.
+   */
+  | { readonly k: "bo"; readonly t: "object" | "array" }
+  | { readonly k: "bc" }
+  | { readonly k: "bk"; readonly name: string }
+  | { readonly k: "bv"; readonly e: CExpr }
   /** Calls component `c` with the given argument expressions, each evaluated once at the call site. */
   | { readonly k: "call"; readonly c: number; readonly args: readonly CExpr[] };
 
