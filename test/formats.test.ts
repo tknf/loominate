@@ -113,6 +113,18 @@ describe("JSON", () => {
     expect(codesOf(`object { if title { "a": "1" } else { "a": "2" } }`, "json")).toEqual([]);
   });
 
+  test("reports a key a component outputs again", () => {
+    const source = `component K() { "a": "1" } object { "a": "2" K() }`;
+    expect(codesOf(source, "json")).toContain("structure/duplicate-key");
+  });
+
+  test("a component that is not placed is checked in the context its body implies", () => {
+    expect(codesOf(`component M() { "a": "1" each t in tags { } } object { }`, "json")).toContain(
+      "structure/context",
+    );
+    expect(codesOf(`component V(x) { =x } array { }`, "json")).toEqual([]);
+  });
+
   test("each cannot output members", () => {
     expect(codesOf(`object { each t in tags { "k": =t } }`, "json")).toContain("structure/context");
   });
@@ -147,6 +159,15 @@ describe("CSV", () => {
       row { "a" "b" "c" }
       row { Rec(t=title) }`;
     expect(codesOf(source, "csv")).toContain("structure/cell-count");
+  });
+
+  test("cells a component outputs count toward the row", () => {
+    const source = `component Two() { "a" "b" } row { Two() } row { "c" "d" }`;
+    expect(codesOf(source, "csv")).toEqual([]);
+    expect(codesOf(`component Two() { "a" "b" } row { Two() } row { "c" }`, "csv")).toContain(
+      "structure/cell-count",
+    );
+    expect(codesOf(`component R() { row { "a" } } R() component C() { "x" }`, "csv")).toEqual([]);
   });
 
   test("each cannot be written in a row", () => {
@@ -198,6 +219,16 @@ describe("formats the platform registers", () => {
           : [],
     };
     expect(codesOf(`url { } url { }`, "xml", { formats: { xml: strict } })).toContain("xml/root");
+  });
+
+  test("compile and render throw for an unknown format", async () => {
+    const { compile, UnknownFormatError, parse } = await import("../src/index.ts");
+    const nodes = parse("p { }").nodes;
+    expect(() => compile(nodes, optionsFor("yaml"))).toThrow(UnknownFormatError);
+    const program = compile(nodes, optionsFor("html"));
+    expect(() => render({ ...program, format: "yaml" }, {}, { platform: {}, limit: 10 })).toThrow(
+      UnknownFormatError,
+    );
   });
 
   test("reports an unknown format before parsing", () => {

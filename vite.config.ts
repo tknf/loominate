@@ -17,6 +17,13 @@ export default defineConfig({
       dts: false,
     },
   ],
+  test: {
+    coverage: {
+      // The CLI runs in child processes in its tests, so only the engine and checker are measured.
+      include: ["src/**"],
+      thresholds: { lines: 95, branches: 85, functions: 95 },
+    },
+  },
   lint: {
     options: {
       typeAware: true,
