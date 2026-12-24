@@ -223,7 +223,7 @@ Values needed for display inside loops are provided by the engine via `loop`, wh
 
 ### Null Handling
 
-A nullable field may only be referenced inside an `if` block that checks it is non-null. Outside such a block, it may only be used with `??` supplying a fallback. Any other reference is reported as an error by the checker (Principle 2). The same rule applies to results of filters that may return `null`, such as `first`.
+A nullable field may only be referenced inside an `if` block that checks it is non-null. Outside such a block, it may only be used with `??` supplying a fallback. Any other reference is reported as an error by the checker (Principle 2). The same rule applies to results of filters that may return `null`, such as `first`. In a value position of the data form (for example, a JSON member value or array item), a nullable field may be output without a guard; a `null` value is output as the format's null (`null` in JSON), because the data form has a null value and does not produce broken output, whereas in HTML, CSV, and text a `null` would silently produce an empty string. Objects and arrays still cannot be output as a single value.
 
 ### Discriminated Union Field Access
 
@@ -260,12 +260,12 @@ object {
 ```
 
 - **JSON**: The engine emits `,` separators and quotes, so the output is always valid JSON. Values are serialized according to their schema type (string, number, boolean, null).
-- **CSV**: The checker verifies that every row has the same number of cells across all `if` branches. To keep cell counts constant, `each` is not allowed inside `row { }`. Every cell is quoted according to RFC 4180.
+- **CSV**: The checker verifies that every row has the same number of cells across all `if` branches. To keep cell counts constant, `each` is not allowed inside `row { }`. A component that places itself (recursion) cannot output cells, because its number of cells would depend on the data; the checker reports `structure/cell-count`. Every cell is quoted according to RFC 4180.
 - **Text**: Lines are represented by `line { }`, so there is no whitespace or newline control syntax. Values are not escaped, but any line break (`CR`, `LF`, or `CRLF`) inside a value is replaced with a single space to keep each node on one line.
 
 ### Registering Formats
 
-Platforms may register custom output formats in addition to the built-in ones. Registration specifies a name, base shape, context escaping functions, allowed names (such as element names), and additional rules. Platforms cannot add new structural node kinds. Escaping functions must be pure and deterministic (Principle 7). Because functions cannot be serialized into IR, the IR stores only the format name and output context; at render time, the engine looks up the registered function by name. For example, an XML sitemap can be built from Element tree, YAML from Data, TSV from Table, and Markdown from Text.
+Platforms may register custom output formats in addition to the built-in ones. Registration specifies a name, base shape, context escaping functions, allowed names (such as element names), and additional rules. Platforms cannot add new structural node kinds. A platform format cannot use the name of a built-in format (`html`, `json`, `csv`, `text`); the built-in format takes precedence and the checker reports `format/builtin-name`, because replacing `html` would turn off the HTML security checks. In tree formats other than HTML (such as XML), every attribute is output with a value: an attribute written without a value, such as `lang`, is output as `lang=""`, because XML requires attribute values; in HTML, such an attribute is output without a value. Escaping functions must be pure and deterministic (Principle 7). Because functions cannot be serialized into IR, the IR stores only the format name and output context; at render time, the engine looks up the registered function by name. For example, an XML sitemap can be built from Element tree, YAML from Data, TSV from Table, and Markdown from Text.
 
 ### Specifying a Format
 

@@ -83,7 +83,7 @@ loominate check <file> --schema <schema.json> [--format <name>] [--common <a,b>]
 loominate lsp [--config <file>]                      # Language Server Protocol over stdio, publishes diagnostics
 ```
 
-Diagnostic lines follow `file:line:column code message`. Exit code is `1` when problems are found and `2` on usage errors.
+Diagnostic lines follow `file:line:column code message`. With `--json`, the CLI prints `{ "file", "nodes", "diagnostics" }` (the syntax tree and the diagnostics) for each file. Run `loominate check --help` to print the usage. Exit code is `1` when problems are found and `2` on usage errors.
 
 Example `loominate.config.json` (paths are relative to the configuration file):
 
