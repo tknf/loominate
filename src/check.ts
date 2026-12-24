@@ -147,7 +147,6 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
   const report = (code: string, message: string, loc: Loc): void => {
     diagnostics.push({ code, message, loc });
   };
-  // Skip template checking for malformed or overly nested schemas to avoid exceptions or stack overflows.
   const formatName = options.format ?? HTML_FORMAT.name;
   const format = resolveFormat(formatName, options.formats);
   if (format === undefined) {
@@ -159,11 +158,21 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
       },
     ];
   }
+  for (const name of Object.keys(options.formats ?? {})) {
+    if (Object.hasOwn(BUILTIN_FORMATS, name)) {
+      report(
+        "format/builtin-name",
+        `a platform format cannot be named ${name}, because a built-in format has that name`,
+        { line: 1, column: 1 },
+      );
+    }
+  }
   const isHtmlFormat = format === BUILTIN_FORMATS.html;
   const outputPosition: Position = format.base === "data" ? "data" : "text";
   const allowedElements =
     format.base === "tree" && format.elements !== undefined ? new Set(format.elements) : undefined;
   const voidElements = new Set(format.base === "tree" ? format.voidElements : []);
+  // Skip template checking for malformed or overly nested schemas to avoid exceptions or stack overflows.
   const structureError = schemaStructureError(options.schema);
   if (structureError !== undefined) return [structureError];
   const linkedSchema = linkSchema(options.schema);

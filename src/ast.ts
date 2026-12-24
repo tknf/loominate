@@ -43,7 +43,8 @@ export type BaseForm = "tree" | "data" | "table" | "text";
 export type BinaryOp = "==" | "!=" | "<" | "<=" | ">" | ">=" | "??" | "and" | "or";
 
 export type AttrValue =
-  | { readonly kind: "static"; readonly value: string }
+  /** `bare` is true for an attribute written without a value, such as `disabled`. */
+  | { readonly kind: "static"; readonly value: string; readonly bare?: boolean }
   | { readonly kind: "expr"; readonly expr: Expr };
 
 export type Attr = { readonly name: string; readonly value: AttrValue; readonly loc: Loc };

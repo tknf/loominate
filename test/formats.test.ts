@@ -142,6 +142,13 @@ describe("CSV", () => {
     );
   });
 
+  test("a component that places itself cannot output cells", () => {
+    const source = `component Rec(t) depth 3 { "x" Rec(t=t) }
+      row { "a" "b" "c" }
+      row { Rec(t=title) }`;
+    expect(codesOf(source, "csv")).toContain("structure/cell-count");
+  });
+
   test("each cannot be written in a row", () => {
     expect(codesOf(`row { each t in tags { =t } }`, "csv")).toContain("structure/context");
   });
@@ -193,8 +200,22 @@ describe("formats the platform registers", () => {
     expect(codesOf(`url { } url { }`, "xml", { formats: { xml: strict } })).toContain("xml/root");
   });
 
-  test("reports an unknown format", () => {
+  test("reports an unknown format before parsing", () => {
     expect(codesOf(`p { }`, "yaml")).toEqual(["format/unknown"]);
+    expect(codesOf(`object { "a": "1" }`, "yaml")).toEqual(["format/unknown"]);
+  });
+
+  test("a platform format cannot replace a built-in format", () => {
+    const html: OutputFormat = { ...xml, name: "html" };
+    expect(codesOf(`p { }`, "html", { formats: { html } })).toContain("format/builtin-name");
+    expect(codesOf(`script { }`, "html", { formats: { html } })).toContain(
+      "security/forbidden-element",
+    );
+  });
+
+  test("an attribute written with an empty value keeps the value", () => {
+    expect(renderWith(`url(lang="") { }`, "xml", {}, formats)).toBe('<url lang=""></url>');
+    expect(renderWith(`url(lang) { }`, "xml", {}, formats)).toBe('<url lang=""></url>');
   });
 
   test("platform components are placed only in tree formats", () => {

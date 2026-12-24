@@ -50,12 +50,23 @@ describe("loominate check", () => {
     expect(result.status).toBe(1);
     const parsed: unknown = JSON.parse(result.stdout);
     expect(parsed).toEqual([
-      { file: join(dir, "good.loom"), diagnostics: [] },
+      {
+        file: join(dir, "good.loom"),
+        nodes: [expect.objectContaining({ tag: "h1" })],
+        diagnostics: [],
+      },
       {
         file: join(dir, "bad.loom"),
+        nodes: [expect.objectContaining({ tag: "h1" })],
         diagnostics: [expect.objectContaining({ code: "type/unknown-field" })],
       },
     ]);
+  });
+
+  test("prints the usage with --help and exits with 0", () => {
+    const result = run(["check", "--help"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Usage:");
   });
 
   test("exits with 2 for an unknown command", () => {
@@ -66,6 +77,14 @@ describe("loominate check", () => {
 describe("configuration", () => {
   test("rejects a view without a schema", () => {
     expect(() => parseConfig({ views: [{ files: ["a.loom"] }] })).toThrow("views[0].schema");
+  });
+
+  test("keeps a component named __proto__ as an own property", () => {
+    const config = parseConfig({
+      platformComponents: JSON.parse('{"__proto__": {"props": []}}'),
+      views: [],
+    });
+    expect(Object.hasOwn(config.platformComponents ?? {}, "__proto__")).toBe(true);
   });
 
   test("accepts platform components and a format", () => {
@@ -87,6 +106,14 @@ describe("language server", () => {
     read(frame.subarray(0, 10));
     read(Buffer.concat([frame.subarray(10), frame]));
     expect(messages).toEqual(["initialized", "initialized"]);
+  });
+
+  test("ignores a header that only ends with Content-Length", () => {
+    const methods: unknown[] = [];
+    const read = createMessageReader((m) => methods.push(m.method));
+    const body = JSON.stringify({ jsonrpc: "2.0", method: "initialized" });
+    read(Buffer.from(`X-Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`));
+    expect(methods).toEqual([]);
   });
 
   test("converts 1-based positions to 0-based ranges", () => {

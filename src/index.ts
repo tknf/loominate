@@ -45,8 +45,16 @@ export type CheckResult = {
  * compiled only when there are no diagnostics.
  */
 export const checkTemplate = (source: string, options: CheckOptions): CheckResult => {
-  const format = resolveFormat(options.format ?? "html", options.formats);
-  const parsed = parse(source, format === undefined ? "tree" : baseOf(format));
+  const name = options.format ?? "html";
+  const format = resolveFormat(name, options.formats);
+  if (format === undefined) {
+    const loc = { line: 1, column: 1 };
+    return {
+      nodes: [],
+      diagnostics: [{ code: "format/unknown", message: `unknown output format: ${name}`, loc }],
+    };
+  }
+  const parsed = parse(source, baseOf(format));
   if (parsed.diagnostics.length > 0) return parsed;
   return { nodes: parsed.nodes, diagnostics: check(parsed.nodes, options) };
 };

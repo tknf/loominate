@@ -23,6 +23,8 @@ export type Config = {
 /** A view type with its paths resolved against the directory of the configuration file. */
 export type ResolvedView = {
   readonly files: readonly string[];
+  /** The absolute path of the schema file. */
+  readonly schemaPath: string;
   readonly options: CheckOptions;
 };
 
@@ -43,14 +45,15 @@ const parsePlatformComponents = (
 ): Readonly<Record<string, PlatformComponent>> | undefined => {
   if (value === undefined) return undefined;
   if (!isRecord(value)) throw new Error("platformComponents must be an object");
-  const result: Record<string, PlatformComponent> = {};
-  for (const [name, definition] of Object.entries(value)) {
-    if (!isRecord(definition) || !isStringArray(definition["props"])) {
-      throw new Error(`platformComponents.${name} must be an object with a props array`);
-    }
-    result[name] = { props: definition["props"] };
-  }
-  return result;
+  // `Object.fromEntries` defines own properties, so a name such as `__proto__` stays a name.
+  return Object.fromEntries(
+    Object.entries(value).map(([name, definition]) => {
+      if (!isRecord(definition) || !isStringArray(definition["props"])) {
+        throw new Error(`platformComponents.${name} must be an object with a props array`);
+      }
+      return [name, { props: definition["props"] }];
+    }),
+  );
 };
 
 const parseView = (value: unknown, index: number): ViewConfig => {
@@ -107,6 +110,7 @@ export const loadConfig = async (path: string): Promise<readonly ResolvedView[]>
   return Promise.all(
     config.views.map(async (view) => ({
       files: view.files.map((file) => resolve(base, file)),
+      schemaPath: resolve(base, view.schema),
       options: {
         schema: await readSchema(resolve(base, view.schema)),
         common: config.common ?? [],

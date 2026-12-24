@@ -33,7 +33,7 @@ export const createMessageReader = (onMessage: (message: Message) => void) => {
       const headerEnd = buffer.indexOf("\r\n\r\n");
       if (headerEnd === -1) return;
       const header = buffer.subarray(0, headerEnd).toString("ascii");
-      const match = /Content-Length: *(\d+)/i.exec(header);
+      const match = /(?:^|\r\n)Content-Length:[ \t]*(\d+)[ \t]*(?:\r\n|$)/i.exec(header);
       if (match === null) {
         buffer = buffer.subarray(headerEnd + 4);
         continue;
@@ -90,9 +90,10 @@ const findConfig = async (file: string): Promise<string | undefined> => {
  */
 export const startLanguageServer = (configPath: string | undefined): void => {
   const documents = new Map<string, string>();
+  /** Loaded configurations, with the modification times of the files they were read from. */
   const configs = new Map<
     string,
-    { readonly mtime: number; readonly views: readonly ResolvedView[] }
+    { readonly mtimes: readonly number[]; readonly views: readonly ResolvedView[] }
   >();
 
   const send = (message: Record<string, unknown>): void => {
@@ -100,12 +101,26 @@ export const startLanguageServer = (configPath: string | undefined): void => {
     process.stdout.write(`Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`);
   };
 
+  const mtimesOf = (paths: readonly string[]): Promise<number[]> =>
+    Promise.all(
+      paths.map((p) =>
+        stat(p).then(
+          (s) => s.mtimeMs,
+          () => -1,
+        ),
+      ),
+    );
+
+  /** Reloads a configuration when the file or one of its schema files changed. */
   const viewsOf = async (path: string): Promise<readonly ResolvedView[]> => {
-    const { mtimeMs } = await stat(path);
     const cached = configs.get(path);
-    if (cached !== undefined && cached.mtime === mtimeMs) return cached.views;
+    if (cached !== undefined) {
+      const paths = [path, ...cached.views.map((v) => v.schemaPath)];
+      const mtimes = await mtimesOf(paths);
+      if (mtimes.every((m, i) => m === cached.mtimes[i])) return cached.views;
+    }
     const views = await loadConfig(path);
-    configs.set(path, { mtime: mtimeMs, views });
+    configs.set(path, { mtimes: await mtimesOf([path, ...views.map((v) => v.schemaPath)]), views });
     return views;
   };
 
@@ -152,6 +167,12 @@ export const startLanguageServer = (configPath: string | undefined): void => {
   let shutdown = false;
   const handle = (message: Message): void => {
     const { id, method, params } = message;
+    // After `shutdown`, only `exit` is handled; requests get an error (LSP 3.17).
+    if (shutdown && method !== "exit") {
+      if (id !== undefined)
+        send({ id, error: { code: -32600, message: "the server is shut down" } });
+      return;
+    }
     switch (method) {
       case "initialize":
         send({

@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { checkTemplate, type CheckOptions, type Diagnostic } from "../src/index.ts";
+import { checkTemplate, type CheckOptions, type Diagnostic, type Node } from "../src/index.ts";
 import { CONFIG_FILE, loadConfig, readSchema, type ResolvedView } from "./config.ts";
 import { startLanguageServer } from "./lsp.ts";
 
@@ -11,13 +11,18 @@ const USAGE = `Usage:
   loominate check <file> --schema <schema.json> [--format <name>] [--common <a,b>] [--json]
   loominate lsp [--config <file>]
 
-The first form checks every template listed in ${CONFIG_FILE}.`;
+The first form checks every template listed in ${CONFIG_FILE}. With --json, the output
+includes the syntax tree and the diagnostics of each file.`;
 
-type FileResult = { readonly file: string; readonly diagnostics: readonly Diagnostic[] };
+type FileResult = {
+  readonly file: string;
+  readonly nodes: readonly Node[];
+  readonly diagnostics: readonly Diagnostic[];
+};
 
 const checkFile = async (file: string, options: CheckOptions): Promise<FileResult> => {
   const source = await readFile(file, "utf8");
-  return { file, diagnostics: checkTemplate(source, options).diagnostics };
+  return { file, ...checkTemplate(source, options) };
 };
 
 const printResults = (results: readonly FileResult[], json: boolean): void => {
@@ -49,17 +54,23 @@ const runCheck = async (args: readonly string[]): Promise<number> => {
       format: { type: "string" },
       common: { type: "string" },
       json: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
     },
   });
+  if (values.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   let views: readonly ResolvedView[];
   if (positionals.length > 0) {
     if (values.schema === undefined) throw new Error("--schema is required when files are given");
     views = [
       {
         files: positionals.map((file) => resolve(file)),
+        schemaPath: resolve(values.schema),
         options: {
           schema: await readSchema(resolve(values.schema)),
-          common: values.common === undefined ? [] : values.common.split(","),
+          common: (values.common ?? "").split(",").filter((name) => name !== ""),
           platformComponents: {},
           requiredComponents: [],
           format: values.format,

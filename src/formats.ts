@@ -98,11 +98,14 @@ export const BUILTIN_FORMATS: Readonly<Record<string, OutputFormat>> = {
   text: TEXT_FORMAT,
 };
 
-/** Returns the format with `name`, looking up the platform formats before the built-in ones. */
+/**
+ * Returns the format with `name`. A built-in format takes precedence, so a platform format cannot
+ * replace HTML and turn off its security checks.
+ */
 export const resolveFormat = (
   name: string,
   formats: Readonly<Record<string, OutputFormat>> | undefined,
-): OutputFormat | undefined => ownValue(formats, name) ?? ownValue(BUILTIN_FORMATS, name);
+): OutputFormat | undefined => ownValue(BUILTIN_FORMATS, name) ?? ownValue(formats, name);
 
 /** Thrown when the options or a program name an output format that is not registered. */
 export class UnknownFormatError extends Error {

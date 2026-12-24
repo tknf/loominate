@@ -166,6 +166,14 @@ export const checkStructure = (
         }
         total += consequent;
       } else if (isPlacement(node)) {
+        if (visiting.has(node.tag)) {
+          report(
+            "structure/cell-count",
+            `${node.tag} places itself in a row, so its number of cells depends on the data`,
+            node.loc,
+          );
+          return undefined;
+        }
         const count = componentCells(node.tag);
         if (count === undefined) return undefined;
         total += count;

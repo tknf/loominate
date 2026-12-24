@@ -256,7 +256,8 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
       if (attr.value.kind === "static") {
         pushText(
           out,
-          attr.value.value === ""
+          // Other tree formats, such as XML, need a value for every attribute.
+          attr.value.bare === true && isHtml
             ? ` ${attr.name}`
             : ` ${attr.name}="${escapeStatic(attr.value.value, true)}"`,
         );

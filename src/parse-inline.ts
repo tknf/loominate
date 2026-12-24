@@ -66,7 +66,7 @@ export const parseElementHead = (
       const name = source.slice(begin, p);
       const loc = locate(begin);
       if (source[p] !== "=") {
-        attrs.push({ name, value: { kind: "static", value: "" }, loc });
+        attrs.push({ name, value: { kind: "static", value: "", bare: true }, loc });
         continue;
       }
       p++;
