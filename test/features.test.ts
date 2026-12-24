@@ -1680,3 +1680,26 @@ describe("URL normalization", () => {
     expect(isSafeUrl("/path?q=1", false)).toBe(true);
   });
 });
+
+describe("platform component props", () => {
+  test("a prop named __proto__ reaches the renderer as an own property", () => {
+    const parsed = parse("Widget(__proto__=title)");
+    const options: CheckOptions = {
+      schema: schemaOf({ title: str() }),
+      common: [],
+      platformComponents: JSON.parse('{"Widget": {"props": ["__proto__"]}}'),
+      requiredComponents: [],
+    };
+    expect(check(parsed.nodes, options)).toEqual([]);
+    const seen: unknown[] = [];
+    render(
+      compile(parsed.nodes, options),
+      { title: "t" },
+      {
+        platform: { Widget: (props) => (seen.push(Object.hasOwn(props, "__proto__")), "") },
+        limit: 100,
+      },
+    );
+    expect(seen).toEqual([true]);
+  });
+});

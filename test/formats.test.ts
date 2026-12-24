@@ -213,6 +213,13 @@ describe("formats the platform registers", () => {
     );
   });
 
+  test("a platform format registered under another key cannot take a built-in name", () => {
+    const html: OutputFormat = { ...xml, name: "html" };
+    expect(codesOf(`url { }`, "custom", { formats: { custom: html } })).toContain(
+      "format/builtin-name",
+    );
+  });
+
   test("an attribute written with an empty value keeps the value", () => {
     expect(renderWith(`url(lang="") { }`, "xml", {}, formats)).toBe('<url lang=""></url>');
     expect(renderWith(`url(lang) { }`, "xml", {}, formats)).toBe('<url lang=""></url>');

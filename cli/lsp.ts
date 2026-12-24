@@ -119,8 +119,16 @@ export const startLanguageServer = (configPath: string | undefined): void => {
       const mtimes = await mtimesOf(paths);
       if (mtimes.every((m, i) => m === cached.mtimes[i])) return cached.views;
     }
+    // Load again after reading the times, and cache only if no file changed in between, so a
+    // change during loading cannot leave stale views with new times.
+    const first = await loadConfig(path);
+    const paths = [path, ...first.map((v) => v.schemaPath)];
+    const mtimes = await mtimesOf(paths);
     const views = await loadConfig(path);
-    configs.set(path, { mtimes: await mtimesOf([path, ...views.map((v) => v.schemaPath)]), views });
+    const after = await mtimesOf([path, ...views.map((v) => v.schemaPath)]);
+    if (after.length === mtimes.length && after.every((m, i) => m === mtimes[i])) {
+      configs.set(path, { mtimes, views });
+    }
     return views;
   };
 
@@ -141,8 +149,9 @@ export const startLanguageServer = (configPath: string | undefined): void => {
     if (text === undefined) return;
     diagnose(uri, text).then(
       (diagnostics) => {
-        // Skip the result if the document changed or closed while it was checked.
-        if (documents.get(uri) !== text) return;
+        // Skip the result if the document changed or closed, or the server shut down, while it
+        // was checked.
+        if (shutdown || documents.get(uri) !== text) return;
         send({
           method: "textDocument/publishDiagnostics",
           params: { uri, diagnostics: diagnostics.map(toLspDiagnostic) },

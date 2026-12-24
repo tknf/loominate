@@ -292,9 +292,8 @@ export const render = (program: Program, data: unknown, options: RenderOptions):
         case "pc": {
           const renderer = ownValue(options.platform, op.name);
           if (renderer === undefined) break;
-          const props: Record<string, unknown> = {};
-          for (const [name, e] of op.props) props[name] = evaluate(e);
-          write(renderer(props));
+          // `Object.fromEntries` defines own properties, so a prop named `__proto__` stays a prop.
+          write(renderer(Object.fromEntries(op.props.map(([name, e]) => [name, evaluate(e)]))));
           break;
         }
         case "call": {

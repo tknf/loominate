@@ -95,8 +95,16 @@ const main = async (): Promise<number> => {
     case "lsp": {
       const { values } = parseArgs({
         args,
-        options: { config: { type: "string" }, stdio: { type: "boolean" } },
+        options: {
+          config: { type: "string" },
+          stdio: { type: "boolean" },
+          help: { type: "boolean", short: "h", default: false },
+        },
       });
+      if (values.help) {
+        process.stdout.write(`${USAGE}\n`);
+        return 0;
+      }
       startLanguageServer(values.config === undefined ? undefined : resolve(values.config));
       return -1;
     }

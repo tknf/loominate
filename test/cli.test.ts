@@ -121,3 +121,42 @@ describe("language server", () => {
     expect(d.range).toEqual({ start: { line: 1, character: 2 }, end: { line: 1, character: 3 } });
   });
 });
+
+describe("language server over stdio", () => {
+  /** Starts the server, sends `messages`, and collects the messages it writes until it exits. */
+  const converse = (messages: readonly Record<string, unknown>[]): unknown[] => {
+    const input = messages
+      .map((m) => {
+        const body = JSON.stringify({ jsonrpc: "2.0", ...m });
+        return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+      })
+      .join("");
+    const result = spawnSync(process.execPath, [CLI, "lsp"], { cwd: dir, input, encoding: "utf8" });
+    const out: unknown[] = [];
+    read(Buffer.from(result.stdout), out);
+    return out;
+  };
+  const read = (buffer: Buffer, out: unknown[]): void => {
+    createMessageReader((m) => out.push(m))(buffer);
+  };
+
+  test("answers initialize and shutdown, and exits with 0 after shutdown", () => {
+    const out = converse([
+      { id: 1, method: "initialize", params: {} },
+      { id: 2, method: "shutdown" },
+      { id: 3, method: "textDocument/hover" },
+      { method: "exit" },
+    ]);
+    expect(out).toEqual([
+      expect.objectContaining({ id: 1 }),
+      expect.objectContaining({ id: 2 }),
+      expect.objectContaining({ id: 3, method: undefined }),
+    ]);
+  });
+
+  test("prints the usage with --help", () => {
+    const result = run(["lsp", "--help"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Usage:");
+  });
+});

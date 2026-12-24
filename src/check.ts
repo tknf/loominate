@@ -103,6 +103,13 @@ const FORBIDDEN_ELEMENTS = new Set([
   "applet",
   "portal",
   "fencedframe",
+  // Raw text elements: the browser does not parse the markup inside them, and `plaintext` has no
+  // end tag, so the rest of the page, including required components, would show as text.
+  "plaintext",
+  "xmp",
+  "noembed",
+  "noframes",
+  "noscript",
 ]);
 /** CSS attributes whose `url()` values are validated (see `CSS_URL_ATTRIBUTES` in `url.ts`). */
 /** Attributes forbidden in templates because they execute scripts or set inline styles. */
@@ -158,7 +165,8 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
       },
     ];
   }
-  for (const name of Object.keys(options.formats ?? {})) {
+  for (const [key, registered] of Object.entries(options.formats ?? {})) {
+    const name = Object.hasOwn(BUILTIN_FORMATS, key) ? key : registered.name;
     if (Object.hasOwn(BUILTIN_FORMATS, name)) {
       report(
         "format/builtin-name",
