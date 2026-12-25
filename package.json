@@ -47,6 +47,7 @@
     "check": "vp check",
     "prepublishOnly": "vp run build",
     "bench": "node bench/run.ts",
+    "playground": "vp pack playground/engine.ts --no-config --format iife --platform browser --minify --out-dir playground/dist && node playground/build.ts",
     "coverage": "vp test --coverage"
   },
   "devDependencies": {

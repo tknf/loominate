@@ -1,0 +1,24 @@
+// This template has no data definition. Every name is read from the data,
+// and a name the data does not have, like `work.subtitle`, writes nothing.
+// The types are known only when the template renders, so the summary,
+// which is HTML in the data, is written as text.
+// Edit the Data tab to see the page change.
+main {
+  h1 { =site.name }
+  p { "{works | size} works" }
+  ul.works {
+    each work in works {
+      li.card {
+        h2 { a(href=work.url) { =work.title } }
+        p { =work.subtitle }
+        p.price(class="is-free" if not work.price) { =work.price ?? "Free" }
+        p.summary { =work.summary }
+        if work.tags | size > 0 {
+          ul.tags { each tag in work.tags { li { =tag } } }
+        }
+      }
+    } else {
+      li.empty { "No works yet." }
+    }
+  }
+}

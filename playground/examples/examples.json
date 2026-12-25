@@ -1,0 +1,18 @@
+[
+  { "name": "Works list (HTML)", "file": "works-list.loom", "format": "html" },
+  {
+    "name": "Works list with mistakes",
+    "file": "mistakes.loom",
+    "format": "html",
+    "problems": true
+  },
+  {
+    "name": "Whole page (HTML rules off)",
+    "file": "whole-page.loom",
+    "format": "html",
+    "rules": "off"
+  },
+  { "name": "No data definition", "file": "no-schema.loom", "format": "html", "schema": false },
+  { "name": "Works feed (JSON)", "file": "feed.loom", "format": "json" },
+  { "name": "Works table (CSV)", "file": "table.loom", "format": "csv" }
+]

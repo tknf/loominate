@@ -1,0 +1,4 @@
+row { "id" "title" "price" "tags" }
+each work in works {
+  row { =work.id =work.title =work.price ?? "" =work.tags | join(" ") }
+}

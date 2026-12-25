@@ -1,0 +1,41 @@
+{
+  "site": {
+    "name": "Blue Shelf",
+    "url": "https://example.com/"
+  },
+  "works": [
+    {
+      "id": "w1",
+      "title": "The Quiet Harbor",
+      "url": "https://example.com/works/w1",
+      "cover": {
+        "src": "https://example.com/covers/w1.jpg",
+        "alt": "A harbor at dawn"
+      },
+      "price": "$12.00",
+      "summary": "A <em>slow</em> story about a town by the sea.",
+      "tags": ["fiction", "sea"]
+    },
+    {
+      "id": "w2",
+      "title": "Notes on <Light>",
+      "url": "https://example.com/works/w2",
+      "cover": null,
+      "price": null,
+      "summary": "Essays on photography & memory.",
+      "tags": ["essay"]
+    },
+    {
+      "id": "w3",
+      "title": "Paper Cranes",
+      "url": "https://example.com/works/w3",
+      "cover": {
+        "src": "https://example.com/covers/w3.jpg",
+        "alt": "Folded paper cranes"
+      },
+      "price": "$8.50",
+      "summary": "Short poems.",
+      "tags": []
+    }
+  ]
+}

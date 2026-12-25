@@ -1,0 +1,91 @@
+{
+  "type": "object",
+  "description": "Data passed to the works list page",
+  "properties": {
+    "site": {
+      "type": "object",
+      "description": "Site settings",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Site name"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Top page URL"
+        }
+      },
+      "required": ["name", "url"]
+    },
+    "works": {
+      "type": "array",
+      "maxItems": 50,
+      "description": "Works to display, newest first",
+      "items": {
+        "type": "object",
+        "description": "Work",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Work ID"
+          },
+          "title": {
+            "type": "string",
+            "description": "Work title"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Work page URL"
+          },
+          "cover": {
+            "anyOf": [
+              {
+                "type": "object",
+                "description": "Cover image",
+                "properties": {
+                  "src": {
+                    "type": "string",
+                    "format": "uri",
+                    "description": "Image URL"
+                  },
+                  "alt": {
+                    "type": "string",
+                    "description": "Alternative text"
+                  }
+                },
+                "required": ["src", "alt"]
+              },
+              {
+                "type": "null",
+                "description": "No cover"
+              }
+            ],
+            "description": "Cover image; null if there is none"
+          },
+          "price": {
+            "type": ["string", "null"],
+            "description": "Formatted price; null if free"
+          },
+          "summary": {
+            "type": "string",
+            "contentMediaType": "text/html",
+            "description": "Sanitized HTML summary"
+          },
+          "tags": {
+            "type": "array",
+            "maxItems": 5,
+            "description": "Tags",
+            "items": {
+              "type": "string",
+              "description": "Tag"
+            }
+          }
+        },
+        "required": ["id", "title", "url", "cover", "price", "summary", "tags"]
+      }
+    }
+  },
+  "required": ["site", "works"]
+}

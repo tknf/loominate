@@ -1,0 +1,16 @@
+// Each mistake below is reported with the way to fix it.
+// "Fix" corrects the ones that have one certain correction.
+main {
+  h1 { {{ site.name }} }
+  ul.works {
+    each work in works {
+      li.card {
+        a(href=work.url title="{work.title}") { =work.titel }
+        p.price { =work.price }
+        dvi.summary { =work.summary | escape }
+        if work.cover && work.price { span { "New" } }
+        img(src=work.url)
+      }
+    }
+  }
+}

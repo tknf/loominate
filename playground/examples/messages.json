@@ -1,0 +1,8 @@
+{
+  "list.heading": {
+    "one": "{site}: {count} work",
+    "other": "{site}: {count} works"
+  },
+  "list.empty": "No works yet.",
+  "price.free": "Free"
+}

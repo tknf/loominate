@@ -1,0 +1,29 @@
+// A list page. Hover a row of the diagram below to see the fields it uses.
+// Card takes content at =slot, and tone has a default.
+component Card(title, url, tone = "plain") {
+  li.card(class="is-{tone}") {
+    h2 { a(href=url) { =title } }
+    =slot
+  }
+}
+
+main {
+  h1 { ="list.heading" | t(site=site.name, count=works | size) }
+  ul.works {
+    each work in works {
+      Card(title=work.title url=work.url) {
+        if work.cover {
+          img(src=work.cover.src alt=work.cover.alt)
+        }
+        p.price(class="is-free" if not work.price) { =work.price ?? "price.free" | t }
+        .summary { =work.summary }
+        if work.tags | size > 0 {
+          ul.tags { each tag in work.tags { li { =tag } } }
+        }
+        PurchaseForm(work=work.id)
+      }
+    } else {
+      li.empty { ="list.empty" | t }
+    }
+  }
+}

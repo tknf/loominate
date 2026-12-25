@@ -1,0 +1,17 @@
+// The same data as JSON. Strings are escaped for JSON.
+object {
+  "site": =site.name
+  "count": =works | size
+  "works": array {
+    each work in works {
+      object {
+        "id": =work.id
+        "title": =work.title
+        "url": =work.url
+        "price": =work.price
+        "label": "{work.title} ({site.name})"
+        "tags": array { each tag in work.tags { =tag } }
+      }
+    }
+  }
+}

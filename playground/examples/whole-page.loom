@@ -1,0 +1,44 @@
+// With "HTML rules: Off", a template writes a whole page:
+// style, script, link, meta, a style attribute, tel: links, and files of other servers.
+// """ writes text as it is, and `| json` writes a value as JSON inside a script.
+// Switch "HTML rules" to Default to see what a platform refuses from untrusted authors.
+let listing = object {
+  "@context": "https://schema.org"
+  "@type": "ItemList"
+  "name": =site.name
+  "numberOfItems": =works | size
+}
+
+html(lang="en") {
+  head {
+    meta(charset="utf-8")
+    meta(name="viewport" content="width=device-width, initial-scale=1")
+    title { "{site.name}" }
+    link(rel="stylesheet" href="https://cdn.example.com/reset.css")
+    style {
+      """
+      body { font-family: system-ui; margin: 24px }
+      .works > li { padding: 8px 0; border-bottom: 1px solid #ccc }
+      """
+    }
+    script(type="application/ld+json") { =listing | json }
+  }
+  body {
+    h1(style="letter-spacing: .02em") { =site.name }
+    ul.works {
+      each work in works {
+        li(data-id=work.id) { a(href=work.url) { =work.title } }
+      }
+    }
+    p { a(href="tel:0312345678") { "Call us" } }
+    work-counter(count=works | size)
+    script(src="/app.js")
+    script {
+      """
+      document.querySelectorAll('.works > li').forEach((item) => {
+        if (item.dataset.id < 3) item.hidden = false;
+      });
+      """
+    }
+  }
+}
