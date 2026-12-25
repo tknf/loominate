@@ -1,13 +1,20 @@
 {
-  "name": "loominate-syntax",
+  "name": "loominate",
   "displayName": "Loominate",
   "version": "0.1.0",
   "private": true,
-  "description": "Syntax highlighting for Loominate templates (.loom)",
+  "description": "Syntax highlighting, diagnostics, completion, hover, formatting, and quick fixes for Loominate templates (.loom)",
   "categories": [
+    "Formatters",
+    "Linters",
     "Programming Languages"
   ],
   "license": "MIT",
+  "publisher": "tknf",
+  "main": "./extension.js",
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
   "contributes": {
     "languages": [
       {
@@ -28,9 +35,32 @@
         "scopeName": "source.loom",
         "path": "./syntaxes/loom.tmLanguage.json"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Loominate",
+      "properties": {
+        "loominate.server.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "The loominate command that starts the language server. When empty, the extension uses node_modules/.bin/loominate of a workspace folder, then loominate on the PATH."
+        }
+      }
+    }
   },
+  "activationEvents": [
+    "onLanguage:loom"
+  ],
   "engines": {
-    "vscode": "^1.80.0"
+    "vscode": "^1.82.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "The language server is a program of the workspace, so it starts only in a trusted workspace. Syntax highlighting works in any workspace.",
+      "restrictedConfigurations": [
+        "loominate.server.path"
+      ]
+    }
   }
 }

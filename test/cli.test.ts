@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -453,6 +454,17 @@ describe("language server over stdio", () => {
     createMessageReader((m) => out.push(m))(buffer);
   };
 
+  test("starts with the --stdio flag an editor client adds", () => {
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    const input = `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+    const result = spawnSync(process.execPath, [CLI, "lsp", "--stdio"], {
+      cwd: dir,
+      input,
+      encoding: "utf8",
+    });
+    expect(result.stdout).toContain('"serverInfo":{"name":"loominate"}');
+  });
+
   test("answers initialize and shutdown, and exits with 0 after shutdown", () => {
     const out = converse([
       { id: 1, method: "initialize", params: {} },
@@ -637,5 +649,52 @@ describe("language server over stdio", () => {
     const result = run(["lsp", "--help"]);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("Usage:");
+  });
+});
+
+describe("editor extension", () => {
+  type ServerCommand = (input: {
+    readonly configured: string;
+    readonly folders: readonly string[];
+    readonly platform: string;
+    readonly exists: (path: string) => boolean;
+  }) => string;
+  const isModule = (value: unknown): value is { readonly serverCommand: ServerCommand } =>
+    typeof value === "object" &&
+    value !== null &&
+    "serverCommand" in value &&
+    typeof value.serverCommand === "function";
+  const loaded: unknown = createRequire(import.meta.url)("../editors/vscode/server-command.js");
+  if (!isModule(loaded)) throw new Error("server-command.js does not export serverCommand");
+  const { serverCommand } = loaded;
+  const local = join("/work", "node_modules", ".bin", "loominate");
+
+  test("uses the configured command first", () => {
+    const input = { configured: "/opt/loominate", folders: ["/work"], platform: "linux" };
+    expect(serverCommand({ ...input, exists: () => true })).toBe("/opt/loominate");
+  });
+
+  test("uses the command installed in the first workspace folder that has it", () => {
+    const input = { configured: "", folders: ["/other", "/work"], platform: "linux" };
+    expect(serverCommand({ ...input, exists: (path) => path === local })).toBe(local);
+  });
+
+  test("falls back to the command on the PATH", () => {
+    const input = { configured: "", folders: ["/work"], exists: () => false };
+    expect(serverCommand({ ...input, platform: "linux" })).toBe("loominate");
+    expect(serverCommand({ ...input, platform: "win32" })).toBe("loominate.cmd");
+    expect(serverCommand({ ...input, folders: [], platform: "darwin" })).toBe("loominate");
+  });
+
+  test("the manifest starts the extension for .loom files and names the client it needs", async () => {
+    const manifest: unknown = JSON.parse(
+      await readFile(join(import.meta.dirname, "..", "editors", "vscode", "package.json"), "utf8"),
+    );
+    expect(manifest).toMatchObject({
+      main: "./extension.js",
+      activationEvents: ["onLanguage:loom"],
+      capabilities: { untrustedWorkspaces: { supported: "limited" } },
+      dependencies: { "vscode-languageclient": expect.any(String) },
+    });
   });
 });
