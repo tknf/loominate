@@ -3,8 +3,14 @@ import { scan, type ScanContext } from "./scan.ts";
 const INDENT = "  ";
 
 /**
- * Formats a template: indents each line by two spaces per open `{` or `(`, removes trailing
- * spaces, and keeps at most one blank line in a row. Lines are neither joined nor split, and
+ * The deepest level a line is indented to. Without it, the size of the output would grow with
+ * the square of the nesting depth of the input.
+ */
+const MAX_INDENT_LEVEL = 100;
+
+/**
+ * Formats a template: indents each line by two spaces per open `{` or `(` (up to 100 levels),
+ * removes trailing spaces, and keeps at most one blank line in a row. Lines are neither joined nor split, and
  * the inside of a string is left as written, so the output of the template does not change.
  */
 export const formatTemplate = (source: string): string => {
@@ -33,7 +39,7 @@ export const formatTemplate = (source: string): string => {
       return;
     }
     const closers = /^[})\s]*/.exec(body)?.[0].replace(/\s/g, "").length ?? 0;
-    out.push(INDENT.repeat(Math.max(0, line.depth - closers)) + body);
+    out.push(INDENT.repeat(Math.min(MAX_INDENT_LEVEL, Math.max(0, line.depth - closers))) + body);
   });
   while (out.length > 0 && out[out.length - 1] === "" && isCode(last.context)) out.pop();
   return out.length === 0 ? "" : `${out.join("\n")}\n`;

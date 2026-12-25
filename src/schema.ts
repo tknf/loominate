@@ -785,6 +785,9 @@ export const closestName = (name: string, candidates: readonly string[]): string
   let best: string | undefined;
   let bestDistance = Math.max(2, Math.floor(name.length / 3));
   for (const candidate of candidates) {
+    // The distance is at least the difference in length, so such a candidate cannot be chosen.
+    // This keeps the work bounded for a name of any length.
+    if (Math.abs(name.length - candidate.length) > bestDistance) continue;
     const d = distance(name, candidate);
     if (d <= bestDistance) {
       best = candidate;

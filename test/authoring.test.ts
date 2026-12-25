@@ -281,6 +281,13 @@ describe("unknown element names", () => {
     expect(messageOf("sectoin { }")).toContain("did you mean `section`?");
   });
 
+  test("a very long unknown name is reported without comparing it to every known name", () => {
+    // Two million characters: comparing them with each known element would not finish in time.
+    const source = `${"a".repeat(2_000_000)} { }`;
+    expect(codesOf(source)).toEqual(["structure/unknown-element"]);
+    expect(messageOf(source)).toContain("a custom element needs a hyphen");
+  });
+
   test("an unknown name without a close match names the rule for custom elements", () => {
     expect(messageOf("wrapper { }")).toContain("a custom element needs a hyphen");
   });

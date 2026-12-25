@@ -85,6 +85,20 @@ describe("formatTemplate", () => {
   });
 });
 
+describe("formatting deep nesting", () => {
+  test("indentation stops growing at 100 levels, so the output stays near the input in size", () => {
+    const depth = 20_000;
+    const formatted = formatTemplate("p {\n".repeat(depth) + "}\n".repeat(depth));
+    const lines = formatted.split("\n");
+    expect(lines[99]).toBe(`${"  ".repeat(99)}p {`);
+    expect(lines[100]).toBe(`${"  ".repeat(100)}p {`);
+    expect(lines[depth - 1]).toBe(`${"  ".repeat(100)}p {`);
+    expect(lines[depth]).toBe(`${"  ".repeat(100)}}`);
+    expect(lines[2 * depth - 1]).toBe("}");
+    expect(formatTemplate(formatted)).toBe(formatted);
+  });
+});
+
 describe("scan", () => {
   test("tells code, comments, strings, and embedded values apart", () => {
     const source = 'p(a="x {y ?? "z"} w") { =a } // c';
