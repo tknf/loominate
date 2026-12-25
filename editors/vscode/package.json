@@ -1,0 +1,36 @@
+{
+  "name": "loominate-syntax",
+  "displayName": "Loominate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Syntax highlighting for Loominate templates (.loom)",
+  "categories": [
+    "Programming Languages"
+  ],
+  "license": "MIT",
+  "contributes": {
+    "languages": [
+      {
+        "id": "loom",
+        "aliases": [
+          "Loominate",
+          "loom"
+        ],
+        "extensions": [
+          ".loom"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "loom",
+        "scopeName": "source.loom",
+        "path": "./syntaxes/loom.tmLanguage.json"
+      }
+    ]
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  }
+}

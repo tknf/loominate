@@ -1,7 +1,7 @@
 import type { Attr, Diagnostic, Expr, Loc, Node } from "./ast.ts";
 import { letSchema, type LetHooks } from "./let-schema.ts";
 import { FOREIGN_FILTERS, FOREIGN_WORDS } from "./hints.ts";
-import { KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
+import { FORBIDDEN_ELEMENTS, KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
 import { BUILTIN_FILTERS, toFilterDefinition, type PlatformFilter } from "./filters.ts";
 import { coalesceOperands } from "./expr.ts";
 import { guardsOf, narrowVariants } from "./guards.ts";
@@ -71,6 +71,17 @@ export type CheckOptions = {
   readonly shared?: SharedSources;
 };
 
+/**
+ * Receives what the checker learns about references while it checks. Editors use it for
+ * completion and hover. The same reference may be reported more than once.
+ */
+export type CheckObserver = {
+  /** A reference that resolved, with the type at each of its segments. */
+  readonly path?: (loc: Loc, segments: readonly string[], types: readonly JsonSchema[]) => void;
+  /** A name that did not resolve, with the names available in its place and their types. */
+  readonly unknown?: (loc: Loc, name: string, candidates: ReadonlyMap<string, JsonSchema>) => void;
+};
+
 /** Output position. Each position permits a different set of types. */
 /**
  * `attr` and `url` accept null, which omits the attribute, and `attr` accepts booleans.
@@ -102,29 +113,6 @@ type StackEntry = {
  */
 type Guards = ReadonlySet<string>;
 
-const FORBIDDEN_ELEMENTS = new Set([
-  "script",
-  "style",
-  "iframe",
-  "frame",
-  "object",
-  "embed",
-  "base",
-  "form",
-  "link",
-  "meta",
-  "frameset",
-  "applet",
-  "portal",
-  "fencedframe",
-  // Raw text elements: the browser does not parse the markup inside them, and `plaintext` has no
-  // end tag, so the rest of the page, including required components, would show as text.
-  "plaintext",
-  "xmp",
-  "noembed",
-  "noframes",
-  "noscript",
-]);
 /** CSS attributes whose `url()` values are validated (see `CSS_URL_ATTRIBUTES` in `url.ts`). */
 /** Attributes forbidden in templates because they execute scripts or set inline styles. */
 const isForbiddenAttribute = (name: string): boolean =>
@@ -163,7 +151,11 @@ const SCALAR_KINDS = new Set(["string", "number", "boolean"]);
 /**
  * Checks a template AST against the data schema and platform options without rendering.
  */
-export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic[] => {
+export const check = (
+  nodes: readonly Node[],
+  options: CheckOptions,
+  observer?: CheckObserver,
+): Diagnostic[] => {
   const diagnostics: Diagnostic[] = [];
   const report = (code: string, message: string, loc: Loc): void => {
     diagnostics.push({ code, message, loc });
@@ -541,6 +533,11 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
     if (first === undefined) return undefined;
     const binding = scope.get(first);
     if (binding === undefined) {
+      observer?.unknown?.(
+        expr.loc,
+        first,
+        new Map([...scope].map(([name, { schema }]) => [name, schema])),
+      );
       const hint = closestName(first, [...scope.keys()]);
       report(
         "type/unknown-field",
@@ -559,6 +556,7 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
     }
     let key = binding.id;
     let current = describe(binding.schema);
+    const types = [binding.schema];
     for (const segment of rest) {
       if (current.nullable && !guards.has(key)) {
         report(
@@ -581,12 +579,16 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
       }
       let next: JsonSchema | undefined;
       let candidates: readonly string[];
+      const properties = new Map<string, JsonSchema>();
       if (current.variants !== undefined) {
         const narrowed = narrowVariants(current.variants, key, guards);
         const schemas = narrowed.map((v) => ownValue(v.properties, segment));
         const defined = schemas.filter((schema) => schema !== undefined);
         next = defined.length === schemas.length ? defined[0] : undefined;
         candidates = narrowed.flatMap((v) => Object.keys(v.properties ?? {}));
+        for (const [name, schema] of narrowed.flatMap((v) => Object.entries(v.properties ?? {}))) {
+          if (!properties.has(name)) properties.set(name, schema);
+        }
         const first = defined[0];
         if (
           next !== undefined &&
@@ -612,8 +614,10 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
         const props = current.schema.properties ?? {};
         next = ownValue(props, segment);
         candidates = Object.keys(props);
+        for (const [name, schema] of Object.entries(props)) properties.set(name, schema);
       }
       if (next === undefined) {
+        observer?.unknown?.(expr.loc, segment, properties);
         const hint = closestName(segment, candidates);
         report(
           "type/unknown-field",
@@ -624,7 +628,9 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
       }
       key = `${key}.${segment}`;
       current = describe(next);
+      types.push(next);
     }
+    observer?.path?.(expr.loc, expr.segments, types);
     const resolved: Resolved = extendDescribed(current, { key });
     checkPosition(resolved, position, guards, expr.loc);
     return resolved;

@@ -58,6 +58,31 @@ export const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set([
   "switch",
 ]);
 
+/** Elements a template cannot write, because they run scripts, load documents, or change the page. */
+export const FORBIDDEN_ELEMENTS: ReadonlySet<string> = new Set([
+  "script",
+  "style",
+  "iframe",
+  "frame",
+  "object",
+  "embed",
+  "base",
+  "form",
+  "link",
+  "meta",
+  "frameset",
+  "applet",
+  "portal",
+  "fencedframe",
+  // Raw text elements: the browser does not parse the markup inside them, and `plaintext` has no
+  // end tag, so the rest of the page, including required components, would show as text.
+  "plaintext",
+  "xmp",
+  "noembed",
+  "noframes",
+  "noscript",
+]);
+
 /**
  * Element names of the HTML Standard, SVG 2, and MathML Core, in lowercase. A name outside this
  * list without a hyphen is a typo; a name with a hyphen is a custom element.

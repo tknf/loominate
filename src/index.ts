@@ -7,8 +7,16 @@ import { parse } from "./parse.ts";
 import { linkShared, parseSharedSources, type SharedSources } from "./shared.ts";
 
 export type { Attr, BaseForm, Diagnostic, Expr, Literal, Loc, Node, StructType } from "./ast.ts";
-export { check, type CheckOptions, type PlatformComponent } from "./check.ts";
+export { check, type CheckObserver, type CheckOptions, type PlatformComponent } from "./check.ts";
 export { compile, type CompileOptions } from "./compile.ts";
+export {
+  completeTemplate,
+  hoverTemplate,
+  typeLabel,
+  type Completion,
+  type Hover,
+} from "./editor.ts";
+export { formatTemplate } from "./format.ts";
 export type { PlatformFilter } from "./filters.ts";
 export {
   BUILTIN_FORMATS,
@@ -34,6 +42,7 @@ export {
   type PlatformRenderer,
   type RenderOptions,
 } from "./render.ts";
+export { scan, type ScanContext, type ScanState } from "./scan.ts";
 export type { JsonSchema } from "./schema.ts";
 export type { SharedSources } from "./shared.ts";
 

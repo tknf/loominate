@@ -1,10 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { parseConfig } from "../cli/config.ts";
-import { createMessageReader, toLspDiagnostic } from "../cli/lsp.ts";
+import {
+  createMessageReader,
+  offsetAt,
+  positionAt,
+  toLspCompletion,
+  toLspDiagnostic,
+} from "../cli/lsp.ts";
 
 const CLI = join(import.meta.dirname, "..", "cli", "main.ts");
 const SCHEMA = {
@@ -128,6 +134,52 @@ describe("loominate check with shared files", () => {
   });
 });
 
+describe("loominate fmt", () => {
+  const messy = "ul {\neach t in tags {\nli { =t }   \n}\n}\n";
+  const tidy = "ul {\n  each t in tags {\n    li { =t }\n  }\n}\n";
+
+  test("--check lists the files that are not formatted and changes nothing", async () => {
+    await writeFile(join(dir, "messy.loom"), messy);
+    await writeFile(join(dir, "tidy.loom"), tidy);
+    const result = run(["fmt", "--check", "messy.loom", "tidy.loom"]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("messy.loom\n");
+    expect(await readFile(join(dir, "messy.loom"), "utf8")).toBe(messy);
+  });
+
+  test("formats the given files in place", async () => {
+    await writeFile(join(dir, "messy.loom"), messy);
+    const result = run(["fmt", "messy.loom"]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("Formatted 1 of 1 file(s)");
+    expect(await readFile(join(dir, "messy.loom"), "utf8")).toBe(tidy);
+    expect(run(["fmt", "--check", "messy.loom"]).status).toBe(0);
+  });
+
+  test("formats the templates and shared files of the configuration", async () => {
+    await writeFile(join(dir, "view.loom"), "p {\n=title\n}\n");
+    await writeFile(join(dir, "kit.loom"), "component K() {\np { }\n}\n");
+    await writeFile(
+      join(dir, "fmt.config.json"),
+      JSON.stringify({
+        views: [
+          { files: ["view.loom"], schema: "schema.json", shared: ["kit.loom"] },
+          { files: ["view.loom"], schema: "schema.json" },
+        ],
+      }),
+    );
+    const result = run(["fmt", "--config", "fmt.config.json"]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("Formatted 2 of 2 file(s)");
+    expect(await readFile(join(dir, "view.loom"), "utf8")).toBe("p {\n  =title\n}\n");
+    expect(await readFile(join(dir, "kit.loom"), "utf8")).toBe("component K() {\n  p { }\n}\n");
+  });
+
+  test("prints the usage with --help", () => {
+    expect(run(["fmt", "--help"]).stdout).toContain("loominate fmt");
+  });
+});
+
 describe("configuration", () => {
   test("rejects a view without a schema", () => {
     expect(() => parseConfig({ views: [{ files: ["a.loom"] }] })).toThrow("views[0].schema");
@@ -178,6 +230,22 @@ describe("language server", () => {
     expect(methods).toEqual([]);
   });
 
+  test("converts between positions and offsets", () => {
+    const text = "ab\ncde\n";
+    expect(offsetAt(text, { line: 0, character: 1 })).toBe(1);
+    expect(offsetAt(text, { line: 1, character: 2 })).toBe(5);
+    expect(offsetAt(text, { line: 1, character: 99 })).toBe(6);
+    expect(offsetAt(text, { line: 9, character: 0 })).toBe(text.length);
+    expect(positionAt(text, 5)).toEqual({ line: 1, character: 2 });
+    expect(positionAt(text, 0)).toEqual({ line: 0, character: 0 });
+    expect(positionAt(text, text.length)).toEqual({ line: 2, character: 0 });
+  });
+
+  test("converts a suggestion to a completion item", () => {
+    const item = toLspCompletion({ label: "title", kind: "value", detail: "string" });
+    expect(item).toEqual({ label: "title", kind: 5, detail: "string", documentation: undefined });
+  });
+
   test("shows a problem inside another file at the start of the document", () => {
     const loc = { line: 4, column: 5, file: "/x/parts.loom" };
     const d = toLspDiagnostic({ code: "x", message: "m", loc }, "/x/page.loom");
@@ -223,6 +291,133 @@ describe("language server over stdio", () => {
       expect.objectContaining({ id: 1 }),
       expect.objectContaining({ id: 2 }),
       expect.objectContaining({ id: 3, method: undefined }),
+    ]);
+  });
+
+  /** Reads the responses the server wrote, by request id. */
+  const responsesOf = (stdout: string): Map<unknown, unknown> => {
+    const responses = new Map<unknown, unknown>();
+    let rest = Buffer.from(stdout);
+    for (;;) {
+      const headerEnd = rest.indexOf("\r\n\r\n");
+      const match = /Content-Length: (\d+)/.exec(
+        rest.subarray(0, Math.max(0, headerEnd)).toString(),
+      );
+      if (headerEnd === -1 || match === null) return responses;
+      const start = headerEnd + 4;
+      const body: unknown = JSON.parse(rest.subarray(start, start + Number(match[1])).toString());
+      rest = rest.subarray(start + Number(match[1]));
+      if (typeof body === "object" && body !== null && "id" in body && "result" in body) {
+        responses.set(body.id, body.result);
+      }
+    }
+  };
+
+  type Request = {
+    readonly id: number;
+    readonly method: string;
+    readonly position?: { readonly line: number; readonly character: number };
+  };
+
+  /** Sends requests about an open document and returns the results by request id. */
+  const ask = (file: string, text: string, requests: readonly Request[]) => {
+    const uri = `file://${join(dir, file)}`;
+    const messages = [
+      { id: 1, method: "initialize", params: {} },
+      { method: "textDocument/didOpen", params: { textDocument: { uri, text } } },
+      ...requests.map(({ id, method, position }) => ({
+        id,
+        method,
+        params: { textDocument: { uri }, position },
+      })),
+    ];
+    const input = messages
+      .map((m) => {
+        const body = JSON.stringify({ jsonrpc: "2.0", ...m });
+        return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+      })
+      .join("");
+    const result = spawnSync(process.execPath, [CLI, "lsp"], { cwd: dir, input, encoding: "utf8" });
+    return responsesOf(result.stdout);
+  };
+
+  test("advertises completion, hover, and formatting", () => {
+    const responses = ask("good.loom", "h1 { =title }", []);
+    expect(responses.get(1)).toMatchObject({
+      capabilities: {
+        completionProvider: { triggerCharacters: [".", "=", "|"] },
+        hoverProvider: true,
+        documentFormattingProvider: true,
+      },
+    });
+  });
+
+  test("completes the fields of the view of a template", () => {
+    const responses = ask("good.loom", "h1 { =ti }", [
+      { id: 2, method: "textDocument/completion", position: { line: 0, character: 8 } },
+    ]);
+    expect(responses.get(2)).toEqual([
+      { label: "title", kind: 5, detail: "string", documentation: "title" },
+    ]);
+  });
+
+  test("shows the type of a field on hover", () => {
+    const responses = ask("good.loom", "h1 { =title }", [
+      { id: 2, method: "textDocument/hover", position: { line: 0, character: 8 } },
+      { id: 3, method: "textDocument/hover", position: { line: 0, character: 1 } },
+    ]);
+    expect(responses.get(2)).toEqual({
+      contents: { kind: "markdown", value: "`title`: string\n\ntitle" },
+      range: { start: { line: 0, character: 6 }, end: { line: 0, character: 11 } },
+    });
+    expect(responses.get(3)).toBeNull();
+  });
+
+  test("formats a document with one edit, and returns no edit when nothing changes", () => {
+    const messy = ask("good.loom", "h1 {\n=title\n}", [
+      { id: 2, method: "textDocument/formatting" },
+    ]);
+    expect(messy.get(2)).toEqual([
+      {
+        range: { start: { line: 0, character: 0 }, end: { line: 2, character: 1 } },
+        newText: "h1 {\n  =title\n}\n",
+      },
+    ]);
+    const tidy = ask("good.loom", "h1 { =title }\n", [
+      { id: 2, method: "textDocument/formatting" },
+    ]);
+    expect(tidy.get(2)).toEqual([]);
+  });
+
+  test("answers null for a document no configuration lists and for a missing position", () => {
+    const responses = ask("unlisted.loom", "h1 { =ti }", [
+      { id: 2, method: "textDocument/completion", position: { line: 0, character: 8 } },
+      { id: 3, method: "textDocument/hover" },
+    ]);
+    expect(responses.get(2)).toBeNull();
+    expect(responses.get(3)).toBeNull();
+  });
+
+  test("completes inside a shared file with the common values", async () => {
+    await writeFile(join(dir, "kit2.loom"), "component K() { p { } }");
+    const config = {
+      common: ["title"],
+      views: [{ files: ["good.loom", "bad.loom"], schema: "schema.json", shared: ["kit2.loom"] }],
+    };
+    await writeFile(join(dir, "loominate.config.json"), JSON.stringify(config));
+    const responses = ask("kit2.loom", "component K() { p { =t } }", [
+      {
+        id: 2,
+        method: "textDocument/completion",
+        position: { line: 0, character: 22 },
+      },
+    ]);
+    await writeFile(
+      join(dir, "loominate.config.json"),
+      JSON.stringify({ views: [{ files: ["good.loom", "bad.loom"], schema: "schema.json" }] }),
+    );
+    expect(responses.get(2)).toEqual([
+      { label: "title", kind: 5, detail: "string", documentation: "title" },
     ]);
   });
 

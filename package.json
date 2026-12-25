@@ -28,6 +28,7 @@
   "files": [
     "dist",
     "docs",
+    "editors",
     "CHANGELOG.md",
     "SECURITY.md"
   ],

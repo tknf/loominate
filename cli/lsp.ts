@@ -1,7 +1,17 @@
 import { stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkShared, checkTemplate, parse, type Diagnostic } from "../src/index.ts";
+import {
+  checkShared,
+  checkTemplate,
+  completeTemplate,
+  formatTemplate,
+  hoverTemplate,
+  parse,
+  type CheckOptions,
+  type Completion,
+  type Diagnostic,
+} from "../src/index.ts";
 import { CONFIG_FILE, loadConfig, type ResolvedView } from "./config.ts";
 
 /** A JSON-RPC message of the Language Server Protocol. */
@@ -75,6 +85,45 @@ export const toLspDiagnostic = (d: Diagnostic, file?: string) => {
   };
 };
 
+/** An LSP position: a 0-based line and a 0-based offset in UTF-16 code units within the line. */
+type Position = { readonly line: number; readonly character: number };
+
+/** Converts an LSP position to an offset of `text`. A position past a line ends at its end. */
+export const offsetAt = (text: string, position: Position): number => {
+  let start = 0;
+  for (let line = 0; line < position.line; line++) {
+    const next = text.indexOf("\n", start);
+    if (next === -1) return text.length;
+    start = next + 1;
+  }
+  const end = text.indexOf("\n", start);
+  return Math.min(start + position.character, end === -1 ? text.length : end);
+};
+
+/** Converts an offset of `text` to an LSP position. */
+export const positionAt = (text: string, offset: number): Position => {
+  const before = text.slice(0, offset);
+  const lineStart = before.lastIndexOf("\n") + 1;
+  return { line: before.split("\n").length - 1, character: offset - lineStart };
+};
+
+/** `CompletionItemKind` of the Language Server Protocol for each kind of suggestion. */
+const COMPLETION_KINDS: Readonly<Record<Completion["kind"], number>> = {
+  value: 5,
+  filter: 3,
+  keyword: 14,
+  element: 7,
+  component: 7,
+  prop: 10,
+};
+
+export const toLspCompletion = (item: Completion) => ({
+  label: item.label,
+  kind: COMPLETION_KINDS[item.kind],
+  detail: item.detail,
+  documentation: item.documentation,
+});
+
 /** Finds the nearest configuration file in the directory of `file` or its ancestors. */
 const findConfig = async (file: string): Promise<string | undefined> => {
   for (let dir = dirname(file); ; dir = dirname(dir)) {
@@ -92,8 +141,9 @@ const findConfig = async (file: string): Promise<string | undefined> => {
 
 /**
  * Starts a language server on standard input and output. It publishes the checker's
- * diagnostics for each open template. A template listed in a configuration file is checked
- * with its view type; any other template is only parsed.
+ * diagnostics for each open template, completes values, filters, and components, shows the
+ * type of a value on hover, and formats a document. A template listed in a configuration file
+ * is checked with its view type; any other template is only parsed.
  */
 export const startLanguageServer = (configPath: string | undefined): void => {
   const documents = new Map<string, string>();
@@ -143,19 +193,77 @@ export const startLanguageServer = (configPath: string | undefined): void => {
     return views;
   };
 
-  const diagnose = async (uri: string, text: string): Promise<readonly Diagnostic[]> => {
-    if (!uri.startsWith("file:")) return parse(text).diagnostics;
+  /**
+   * The options a document is checked with. `shared` is true for a shared file, which is checked
+   * on its own. `undefined` for a document no configuration lists.
+   */
+  const optionsOf = async (
+    uri: string,
+  ): Promise<
+    { readonly file: string; readonly options: CheckOptions; readonly shared: boolean } | undefined
+  > => {
+    if (!uri.startsWith("file:")) return undefined;
     const file = resolve(fileURLToPath(uri));
     const config = configPath ?? (await findConfig(file));
-    if (config === undefined) return parse(text).diagnostics;
+    if (config === undefined) return undefined;
     const views = await viewsOf(config);
     const view = views.find((v) => v.files.includes(file));
-    if (view !== undefined) return checkTemplate(text, view.options).diagnostics;
-    // A shared file is checked on its own, with the open text in place of the saved one.
+    if (view !== undefined) return { file, options: view.options, shared: false };
     const owner = views.find((v) => v.sharedPaths.includes(file));
-    if (owner === undefined) return parse(text).diagnostics;
-    const shared = { ...owner.options.shared, [file]: text };
-    return checkShared(shared, owner.options).diagnostics.filter((d) => d.loc.file === file);
+    return owner === undefined ? undefined : { file, options: owner.options, shared: true };
+  };
+
+  const diagnose = async (uri: string, text: string): Promise<readonly Diagnostic[]> => {
+    const found = await optionsOf(uri);
+    if (found === undefined) return parse(text).diagnostics;
+    const { file, options } = found;
+    if (!found.shared) return checkTemplate(text, options).diagnostics;
+    // A shared file is checked on its own, with the open text in place of the saved one.
+    const shared = { ...options.shared, [file]: text };
+    return checkShared(shared, options).diagnostics.filter((d) => d.loc.file === file);
+  };
+
+  /**
+   * The options for completion and hover in a document. A shared file is read as a template of
+   * components, with the other shared files around it.
+   */
+  const editorOptions = async (uri: string): Promise<CheckOptions | undefined> => {
+    const found = await optionsOf(uri);
+    if (found === undefined || !found.shared) return found?.options;
+    const others = Object.entries(found.options.shared ?? {}).filter(
+      ([name]) => name !== found.file,
+    );
+    return { ...found.options, shared: Object.fromEntries(others), requiredComponents: [] };
+  };
+
+  /** Answers a request about a position of an open document. */
+  const answer = (
+    id: Message["id"],
+    params: unknown,
+    respond: (text: string, offset: number, options: CheckOptions) => unknown,
+  ): void => {
+    const doc = textDocument(params);
+    const position = isRecord(params) ? params["position"] : undefined;
+    const text = doc === undefined ? undefined : documents.get(doc.uri);
+    if (
+      doc === undefined ||
+      text === undefined ||
+      !isRecord(position) ||
+      typeof position["line"] !== "number" ||
+      typeof position["character"] !== "number"
+    ) {
+      send({ id, result: null });
+      return;
+    }
+    const offset = offsetAt(text, { line: position["line"], character: position["character"] });
+    editorOptions(doc.uri).then(
+      (options) => {
+        send({ id, result: options === undefined ? null : respond(text, offset, options) });
+      },
+      () => {
+        send({ id, result: null });
+      },
+    );
   };
 
   const publish = (uri: string): void => {
@@ -206,7 +314,12 @@ export const startLanguageServer = (configPath: string | undefined): void => {
         send({
           id,
           result: {
-            capabilities: { textDocumentSync: { openClose: true, change: 1 } },
+            capabilities: {
+              textDocumentSync: { openClose: true, change: 1 },
+              completionProvider: { triggerCharacters: [".", "=", "|"] },
+              hoverProvider: true,
+              documentFormattingProvider: true,
+            },
             serverInfo: { name: "loominate" },
           },
         });
@@ -234,6 +347,41 @@ export const startLanguageServer = (configPath: string | undefined): void => {
         send({
           method: "textDocument/publishDiagnostics",
           params: { uri: doc.uri, diagnostics: [] },
+        });
+        return;
+      }
+      case "textDocument/completion":
+        answer(id, params, (text, offset, options) =>
+          completeTemplate(text, offset, options).map(toLspCompletion),
+        );
+        return;
+      case "textDocument/hover":
+        answer(id, params, (text, offset, options) => {
+          const hover = hoverTemplate(text, offset, options);
+          if (hover === undefined) return null;
+          const description = hover.description === undefined ? "" : `\n\n${hover.description}`;
+          return {
+            contents: { kind: "markdown", value: `\`${hover.name}\`: ${hover.type}${description}` },
+            range: { start: positionAt(text, hover.start), end: positionAt(text, hover.end) },
+          };
+        });
+        return;
+      case "textDocument/formatting": {
+        const doc = textDocument(params);
+        const text = doc === undefined ? undefined : documents.get(doc.uri);
+        const formatted = text === undefined ? undefined : formatTemplate(text);
+        // One edit replaces the whole document; no edit when nothing changes.
+        send({
+          id,
+          result:
+            text === undefined || formatted === undefined || formatted === text
+              ? []
+              : [
+                  {
+                    range: { start: { line: 0, character: 0 }, end: positionAt(text, text.length) },
+                    newText: formatted,
+                  },
+                ],
         });
         return;
       }

@@ -1,0 +1,63 @@
+import { isEscaped } from "./source.ts";
+
+/**
+ * Where a position of a template is: in code, in a `// ...` comment, in a string, in a value
+ * embedded in a string (`{ }`), or in a string inside such a value.
+ */
+export type ScanContext = "code" | "comment" | "string" | "embed" | "inner-string";
+
+export type Bracket = { readonly open: "{" | "("; readonly offset: number };
+
+/** State of the scanner at a position. */
+export type ScanState = {
+  readonly context: ScanContext;
+  /** The open brackets of the code around the position, outermost first, with their offsets. */
+  readonly brackets: readonly Bracket[];
+};
+
+/**
+ * Scans a template from the start and calls `onLine` at the start of every line with the state
+ * there. Returns the state at `end`. The scanner only tells code, comments, and strings apart,
+ * so it works on a template that does not parse yet.
+ */
+export const scan = (
+  source: string,
+  end: number = source.length,
+  onLine?: (offset: number, state: ScanState) => void,
+): ScanState => {
+  let context: ScanContext = "code";
+  const brackets: Bracket[] = [];
+  onLine?.(0, { context, brackets });
+  for (let p = 0; p < end; p++) {
+    const c = source[p];
+    if (c === "\n") {
+      if (context === "comment") context = "code";
+      onLine?.(p + 1, { context, brackets });
+      continue;
+    }
+    switch (context) {
+      case "comment":
+        break;
+      case "code":
+        if (c === '"') context = "string";
+        else if (c === "/" && source[p + 1] === "/") context = "comment";
+        else if (c === "{" || c === "(") brackets.push({ open: c, offset: p });
+        else if (c === "}" || c === ")") brackets.pop();
+        break;
+      case "string":
+        if (c === "\\" && isEscaped(source[p + 1])) p++;
+        else if (c === '"') context = "code";
+        else if (c === "{") context = "embed";
+        break;
+      case "embed":
+        if (c === '"') context = "inner-string";
+        else if (c === "}") context = "string";
+        break;
+      case "inner-string":
+        if (c === "\\" && isEscaped(source[p + 1])) p++;
+        else if (c === '"') context = "embed";
+        break;
+    }
+  }
+  return { context, brackets: [...brackets] };
+};

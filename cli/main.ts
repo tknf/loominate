@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   checkShared,
   checkTemplate,
+  formatTemplate,
   type CheckOptions,
   type Diagnostic,
   type Node,
@@ -16,10 +17,14 @@ const USAGE = `Usage:
   loominate check [--config <file>] [--json]
   loominate check <file> --schema <schema.json> [--format <name>] [--common <a,b>]
                   [--shared <a.loom,b.loom>] [--json]
+  loominate fmt [--config <file>] [--check] [<file> ...]
   loominate lsp [--config <file>]
 
 The first form checks every template listed in ${CONFIG_FILE}. With --json, the output
-includes the syntax tree and the diagnostics of each file.`;
+includes the syntax tree and the diagnostics of each file.
+
+fmt formats the given files, or every template and shared file listed in ${CONFIG_FILE}.
+With --check, it changes nothing and exits with 1 if a file is not formatted.`;
 
 type FileResult = {
   readonly file: string;
@@ -119,11 +124,53 @@ const runCheck = async (args: readonly string[]): Promise<number> => {
   return results.some((r) => r.diagnostics.length > 0) ? 1 : 0;
 };
 
+const runFormat = async (args: readonly string[]): Promise<number> => {
+  const { values, positionals } = parseArgs({
+    args: [...args],
+    allowPositionals: true,
+    options: {
+      config: { type: "string" },
+      check: { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+  if (values.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+  const files =
+    positionals.length > 0
+      ? positionals.map((file) => resolve(file))
+      : (await loadConfig(resolve(values.config ?? CONFIG_FILE))).flatMap((view) => [
+          ...view.files,
+          ...view.sharedPaths,
+        ]);
+  let changed = 0;
+  // A file may be listed by several views; format it once.
+  for (const file of new Set(files)) {
+    const source = await readFile(file, "utf8");
+    const formatted = formatTemplate(source);
+    if (formatted === source) continue;
+    changed++;
+    process.stdout.write(`${relative(process.cwd(), file)}\n`);
+    if (!values.check) await writeFile(file, formatted);
+  }
+  const count = new Set(files).size;
+  process.stderr.write(
+    values.check
+      ? `Checked ${count} file(s): ${changed} not formatted\n`
+      : `Formatted ${changed} of ${count} file(s)\n`,
+  );
+  return values.check && changed > 0 ? 1 : 0;
+};
+
 const main = async (): Promise<number> => {
   const [command, ...args] = process.argv.slice(2);
   switch (command) {
     case "check":
       return runCheck(args);
+    case "fmt":
+      return runFormat(args);
     case "lsp": {
       const { values } = parseArgs({
         args,
