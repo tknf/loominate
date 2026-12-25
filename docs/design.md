@@ -19,7 +19,7 @@ This document defines the Loominate specification and the requirements for platf
 | Block | A brace-delimited region such as `if condition { }` or `each name in list { }`, used for conditionals and loops. |
 | Expression | Syntax written where a value is output or in a block condition. |
 | Platform component | A component provided by the platform that outputs a fragment when placed in a template, such as a purchase form. |
-| Component | A component defined by the template author inside a template that can be placed in multiple locations. It receives values as props. |
+| Component | A component defined by the template author in a template or a shared source that can be placed in multiple locations. It receives values as props. |
 | Common value | A value that the platform passes to all templates regardless of view kind, such as the site name or user-selected settings. |
 | GUI app | An application used outside the platform editor to display checker results as a diagram. |
 
@@ -67,12 +67,12 @@ Loominate assumes templates are primarily created by AI. AI produces templates q
 
 The checker verifies the following four items without rendering. Items 1 and 4 apply when the output format is HTML:
 
-- No hardcoded URLs that load resources from external servers appear in elements or attributes.
-- All required platform components are placed.
-- Values passed by the platform are not transformed by anything other than filters.
-- All images have alternative text.
+1. No hardcoded URLs that load resources from external servers appear in elements or attributes.
+2. All required platform components are placed.
+3. Values passed by the platform are not transformed by anything other than filters.
+4. All images have alternative text.
 
-The checker also checks the bodies of unplaced components, treating their props as unknown types. URLs passed as data are treated as platform-created values, and the checker does not inspect their destinations. Hardcoded values in URL attributes are restricted to `http:`, `https:`, `mailto:`, and relative URLs. Attributes that load referenced resources (such as `src`) and `href` on non-link elements may only contain relative URLs that do not start with `//`. In SVG attributes such as `fill`, `url()` may only reference a same-document `#id`. When outputting a data value into these attributes, the engine also refuses to output values containing `url()` that references anything outside the same document. Before checking, the checker strips all characters with code units `<= 0x20` (spaces, tabs, newlines, etc.) and treats `\` as `/`. Item 3 is guaranteed because the language has no value-computation syntax (Principle 5). These four items do not require manual review. How items that cannot be checked statically (such as visual design quality) are reviewed is outside the scope of this document. If a platform chooses not to review those items, authors can register templates without waiting for staff approval.
+The checker also checks the bodies of unplaced components defined in the template, treating their props as unknown types. URLs passed as data are treated as platform-created values, and the checker does not inspect their destinations. Hardcoded values in URL attributes are restricted to `http:`, `https:`, `mailto:`, and relative URLs. Attributes that load referenced resources (such as `src`) and `href` on non-link elements may only contain relative URLs that do not start with `//`. In SVG attributes such as `fill`, `url()` may only reference a same-document `#id`. When outputting a data value into these attributes, the engine also refuses to output values containing `url()` that references anything outside the same document. Before checking, the checker strips all characters with code units `<= 0x20` (spaces, tabs, newlines, etc.) and treats `\` as `/`. Item 3 is guaranteed because the language has no value-computation syntax (Principle 5). These four items do not require manual review. How items that cannot be checked statically (such as visual design quality) are reviewed is outside the scope of this document. If a platform chooses not to review those items, authors can register templates without waiting for staff approval.
 
 ### Using AI for Development
 
@@ -90,6 +90,8 @@ This principle and Principle 3 apply when the output format is HTML. Structural 
 
 The engine parses a template into an HTML syntax tree (a data structure representing nested elements). Both elements and blocks are syntax tree nodes nested with braces. Therefore, constructs where element and block boundaries cross (such as conditionally outputting only an opening tag) are syntactically impossible. Templates with mismatched braces or invalid nesting are rejected by the checker and refused at registration. The engine automatically chooses the escaping strategy according to the output context (element text, normal attribute value, or URL attribute value).
 
+In the HTML format, an element name without a hyphen must be an element of HTML, SVG, or MathML. Any other name is reported as `structure/unknown-element`, with the closest known name when one is near (``<dvi> is not an HTML element; did you mean `div`?``), or with the rule that a custom element needs a hyphen. Names with a hyphen (custom elements, such as `my-card`) are accepted. Element names of other tree formats are not checked against HTML. Without this check, a misspelled element name renders as an unknown element with no error.
+
 ### 2. Data Definitions and Type Checking
 
 The platform maintains a data definition for each view kind (product page, home page, product list JSON, etc.). When the platform accepts a template registration, the checker verifies that referenced fields exist in the data definition and that their types are valid at each usage site. When the platform changes data fields, it adds a new version of the data definition. Registered templates continue to receive data formatted for the version their author targeted, so adding a new data definition does not break existing templates.
@@ -106,7 +108,7 @@ Data definitions use JSON Schema (Draft 2020-12). Loominate does not define its 
 - Arrays whose elements have different fields depending on kind (such as page sections) are represented with `anyOf` of objects, where each object has a `const` field identifying its kind.
 - A schema containing `anyOf` may not contain any keyword other than `description` (and `$defs` at the top level). An `anyOf` that includes itself as a member is treated as having an indeterminate type. `null` inside a member's `type` array or nested `anyOf` also makes the field nullable.
 
-Platform developers can author data definitions with any library supporting Standard JSON Schema (`StandardJSONSchemaV1` from `@standard-schema/spec`). Calling `~standard.jsonSchema` with `target: "draft-2020-12"` produces a JSON Schema ready to pass to Loominate.
+Platform developers can author data definitions with any library supporting Standard JSON Schema (`StandardJSONSchemaV1` from `@standard-schema/spec`). Calling `~standard.jsonSchema.output({ target: "draft-2020-12" })` produces a JSON Schema of the values the schema outputs, ready to pass to Loominate.
 
 ### 3. Output Restrictions
 
@@ -156,6 +158,24 @@ Anything a template author needs to render should be expressible directly in the
 
 Styling and interactivity are handled by CSS and JavaScript and are out of scope for the language. For HTML output, templates emit structure and values, using classes and attributes to connect to CSS and JavaScript supplied by the platform or template author.
 
+When a template uses syntax of another template language, PHP, or JavaScript, the parser and checker report it with the Loominate equivalent so authors and AI get the fix in the first error. Statement-level cases report `syntax/foreign` (a standalone closing keyword such as `end` or `endif` in HTML reports `structure/unknown-element` with the same hint):
+
+| Written | Hint |
+| --- | --- |
+| `for` / `foreach` / `while` | `each item in list { }` |
+| `elsif` / `elif` / `elseif` | `else if cond { }` |
+| `unless` | `if not cond { }` |
+| `end` / `endif` / ... | blocks end with `}` |
+| `include` / `render` / `import` | place a component |
+| `assign` / `capture` / `const` | `let name = value` |
+| `echo` / `print` / `{{ value }}` | `=value` |
+| `{% if %}` | `if cond { }` |
+| `<div>` | write the element without angle brackets |
+| `<!-- -->` / `/* */` | `// ...` |
+| `$name` | write the name without `$` |
+
+In expressions, `&&`, `||`, and `!` suggest `and`, `or`, and `not`; `===` and `!==` suggest `==` and `!=`; `a ? b : c` suggests `if a then b else c`; `+` suggests embedding values in a string (or passing a precomputed value for a sum); and other arithmetic suggests passing a precomputed value from the platform. Unknown filters from other languages name their equivalent (`default` → `??`, `escape`/`e`/`h` → values are escaped automatically, `length`/`count` → `size`, `upper` → `upcase`, `lower` → `downcase`, `trim` → `strip`, `limit` → `take(count)`, `offset` → `skip(count)`, `filter` → `where(field, value)`, `append`/`prepend`/`concat` → embed values in a string). Accessing `.length` on a list or string names the `size` filter.
+
 ### 10. Fast Rendering
 
 When the platform accepts a template registration, the engine compiles the template into an intermediate representation (IR) and stores it. During compilation, consecutive static outputs containing no values, blocks, or components are concatenated into single strings, and each value's escaping strategy is resolved from its output context. During rendering, the template is not re-parsed; the engine executes the IR directly, checking operation counts while evaluating expressions, controlling branches and loops, and concatenating prebuilt strings with emitted values.
@@ -173,7 +193,7 @@ Cloudflare Workers does not allow generating code from strings via `eval` or `ne
 
 ### Syntax
 
-Templates represent nesting by wrapping the children of structural nodes and blocks in `{` and `}`. Node syntax varies by output format; this section describes HTML (see "Output Formats" for others). An element is written as `element.class(attr=expr attr="value")`; omitting the element name defaults to `div`. Attribute lists inside `( )` may span multiple lines, and expressions inside parentheses may also span multiple lines. Strings are wrapped in `"`, and value output is written as `=expr`. In every string (text nodes, quoted attribute values, string literals in expressions, and data-form keys and strings), `\"` stands for `"` and `\\` stands for `\`; any other backslash is kept as written. Conditionals use `if cond { } else if cond { } else { }`, and loops use `each name in list { } else { }`. The `else` branch of `each` runs when the list is empty. Replacing the list with a literal integer range such as `1..5` iterates over each integer in the range. Components are defined at the top level as `component Name(props, ...) { }` and placed as `Name(prop=expr)`. A self-recursive component declares its depth limit as `component Name(props, ...) depth maxDepth { }` (Principle 4).
+Templates represent nesting by wrapping the children of structural nodes and blocks in `{` and `}`. Node syntax varies by output format; this section describes HTML (see "Output Formats" for others). An element is written as `element.class(attr=expr attr="value")`; omitting the element name defaults to `div`. Attribute lists inside `( )` may span multiple lines, and expressions inside parentheses may also span multiple lines. Strings are wrapped in `"`, and value output is written as `=expr`. In every string (text nodes, quoted attribute values, string literals in expressions, and data-form keys and strings), `\"` stands for `"`, `\\` stands for `\`, and `\{` stands for `{`; any other backslash is kept as written. Conditionals use `if cond { } else if cond { } else { }`, and loops use `each name in list { } else { }`. The `else` branch of `each` runs when the list is empty. Replacing the list with a literal integer range such as `1..5` iterates over each integer in the range. Components are defined at the top level as `component Name(props, ...) { }` and placed as `Name(prop=expr)`. A self-recursive component declares its depth limit as `component Name(props, ...) depth maxDepth { }` (Principle 4).
 
 ```text
 ul.works {
@@ -198,6 +218,28 @@ Reasons for choosing this notation:
 - In HTML-like syntax, AI frequently wraps attribute expressions in quotes and accidentally outputs them as literal strings. This notation avoids that mistake.
 
 Template files use the `.loom` extension.
+
+`//` starts a line comment that runs to the end of the line. Comments are not output. A comment may stand on its own line, after a node or an opening brace, between attributes inside `( )`, inside a parenthesized expression, or after a condition, a list, or a `let`. `//` inside a string is text, a single `/` does not start a comment, and there are no block comments.
+
+```text
+// heading
+h1 { =title } // the title
+```
+
+In every string (text nodes, quoted attribute values, string literals in expressions, and data-form strings), `{expr}` embeds the value of an expression. The embedded expression may use filters, `??`, and an inline `if` (for example `"{title | upcase}: {note ?? "none"}"` or `class="box {if open then "is-open" else "is-closed"}"`), and spaces inside the braces are allowed. A `}` outside an embedded value is text. Each embedded value is escaped for its position like a value output.
+
+```text
+li(id="tag-{count}" data-label="{title} ({count})")
+p { "Total: {count} items in {title}" }
+div(x-data="\{ open: false }")
+```
+
+- Only non-null strings and numbers can be embedded. Other types are reported as `type/embed` (an HTML-typed value must be output with `=value`); a nullable value is reported as `type/nullable` and needs a guard or `{value ?? "..."}`.
+- A quoted attribute value that is only one embedded value, such as `title="{title}"`, is reported as `syntax/quoted-expression` with the fix `title=title` (Principle 8).
+- A malformed embedded value (such as `"{ open: false }"`, `"{}"`, or an unclosed `{`) is reported as `syntax/embed`, and the message names `\{`.
+- A string inside an embedded value cannot embed another value. Data-form keys and filter arguments cannot embed values (keys report `syntax/embed`; a literal brace in a key is written `\{`).
+- In URL attributes, a string with embedded values is accepted only when it starts with `#` (such as `href="#tag-{count}"`), because a leading `#` cannot change the scheme or destination document. Any other string with embedded values in a URL attribute is reported as `type/url-required`; such URLs come from data fields with `format: "uri"`. A `let` string that starts with `#` and embeds values has the URL type. For URL list attributes (such as `srcset`), the joined value is checked when rendering, and an invalid value is replaced by `about:invalid#loominate`.
+- The length of the joined string counts toward the output length limit, and rendering stops when it is exceeded.
 
 Any attribute of an element may be followed by `if cond`; the attribute is written only when the condition is true. The condition narrows nothing outside the attribute. Component props cannot be conditional, because a component needs every prop; the checker reports `component/conditional-prop` and suggests `prop=(if cond then a else b)`.
 
@@ -224,12 +266,12 @@ let menu = array {
 }
 ```
 
-- Elements and component placements cannot be written inside a `let` value (`let/context`).
+- Elements (`syntax/item`) and component placements (`let/context`) cannot be written inside a `let` value.
 - A `let` name is visible to the nodes after the `let` in the same block and to their descendants. A top-level `let` is visible to the rest of the template, but not inside component bodies (see "Component Scope").
 - A `let` name cannot repeat a name already visible (data fields, props, common values, `each` items, `loop`, or other `let` names); the checker reports `let/duplicate`.
 - A `let` cannot refer to itself or to later names, because they are not in scope yet. There is no recursion, so evaluation always ends. The value is computed once when the `let` is reached and cannot be reassigned, keeping output deterministic.
 - Types are inferred from the value. In an object, a member written in only some `if` branches is nullable. All items of an array must have the same type (`let/item-type`).
-- A string written in a `let` value that is a relative URL has the type of a URL, so it can be used in URL attributes like a quoted URL attribute value. Absolute URLs must come from data fields with `format: "uri"`. When items or branches have strings with different formats, the merged type has no format.
+- A string written in a `let` value (as the whole value, or inside `object { }` or `array { }`) that is a relative URL has the type of a URL, so it can be used in URL attributes like a quoted URL attribute value. Absolute URLs must come from data fields with `format: "uri"`. When items or branches have strings with different formats, the merged type has no format.
 - The maximum item count of a built array is computed from its structure: each written item counts 1, an `if` counts the larger branch, and an `each` counts the list's maximum length times its body. Therefore `each` over a built list has a known bound (Principle 4).
 - Sorting, summing, and grouping remain the platform's job (Principle 5); the checker's messages point to passing precomputed values.
 
@@ -267,7 +309,7 @@ Values needed for display inside loops are provided by the engine via `loop`, wh
 
 ### Null Handling
 
-A nullable field may only be referenced inside an `if` block or inline conditional branch that checks it is non-null. Outside such a guard, it may only be used with `??` supplying a fallback, or directly as an attribute value. Any other reference is reported as an error by the checker (Principle 2). The same rule applies to results of filters that may return `null`, such as `first`. In a value position of the data form (for example, a JSON member value or array item), a nullable field may be output without a guard; a `null` value is output as the format's null (`null` in JSON), because the data form has a null value and does not produce broken output, whereas in HTML, CSV, and text body text a `null` would silently produce an empty string. Objects and arrays still cannot be output as a single value.
+A nullable field may only be referenced inside an `if` block or inline conditional branch that checks it is non-null. Outside such a guard, it may only be used with `??` supplying a fallback, or directly as an attribute value. Any other reference is reported as an error by the checker (Principle 2). The same rule applies to results of filters that may return `null`, such as `first`. In a value position of the data form (for example, a JSON member value or array item), a nullable field may be output without a guard; a `null` value is output as the format's null (`null` in JSON), because the data form has a null value and does not produce broken output, whereas in HTML body text, CSV cells, and text lines a `null` would silently produce an empty string. Objects and arrays still cannot be output as a single value.
 
 When an attribute value is `null` at render time, the attribute is not written. Therefore, a nullable value is allowed directly as an attribute value (including URL attributes) without a guard, because an absent attribute is valid HTML. Accessing a property of a nullable object still requires a guard. In body text, a nullable value is still an error. Props of platform components still accept only non-null strings and numbers, because the platform renders them.
 
@@ -279,7 +321,9 @@ When a field is an `anyOf` of objects, only fields present in every member with 
 
 ### Component Scope
 
-Components are defined inside a template and placed within the same template. A component can only access its own props and common values; a top-level `let` is not visible inside component bodies. Therefore, given the same common values and props, a component produces the same output regardless of where it is placed (Principle 7). When a recursive component is invoked with different prop types in multiple locations, the engine compiles a separate IR for each prop type combination.
+A component is defined in the template that places it or in a shared source. The check and compile options take `shared`, an object mapping source names to source text (`SharedSources`). A shared source can only define components at its top level; anything else is reported as `shared/top-level`. A component name can be defined only once across the template and all shared sources (`component/duplicate`). Only the shared components a template reaches (placed directly or through another component) are checked with the types of the props they are placed with, compiled into the template's program, and counted toward the template's limits; unreached shared components are neither checked for that template nor counted. A diagnostic inside a shared source carries the name of the source in `loc.file`, while the syntax tree in the check result is that of the template alone. `checkShared(shared, options)` checks shared sources on their own (their syntax and every component with unknown prop types); required components of a view are not required of the shared sources. Because the compiled program contains the shared components, rendering needs no shared sources; when a shared source changes, the platform recompiles the templates that use it.
+
+A component can only access its own props and common values; a top-level `let` is not visible inside component bodies. Therefore, given the same common values and props, a component produces the same output regardless of where it is placed (Principle 7). When a recursive component is invoked with different prop types in multiple locations, the engine compiles a separate IR for each prop type combination.
 
 ## Output Formats
 
@@ -347,13 +391,13 @@ Only platform developers author data definitions. Template authors only read the
 
 When a template author saves a template in the editor, the platform runs the checker inside a Worker. If there are errors, the platform rejects the registration and displays the errors in the editor. If there are no errors, the engine compiles the template into IR, and the platform stores both the source and the IR. When rendering a view, the platform loads the stored IR and renders it.
 
-The template source is the source of truth. The IR is derived data that can be rebuilt from the source for each engine version. When upgrading the engine, the platform recompiles stored templates with the new engine. Templates also record the version of the data definition they target.
+The template source is the source of truth. The IR is derived data that can be rebuilt from the source for each engine version. A compiled program carries `version`, the IR version it was compiled for, and the engine exports `IR_VERSION`. `render` throws `IrVersionError` when the program's version differs from the engine's, and the platform compiles the template again from the source. When upgrading the engine, the platform recompiles stored templates with the new engine. Templates also record the version of the data definition they target.
 
 ## Checker Tools
 
 The checker takes a template and a data definition and outputs the template syntax tree and diagnostics as JSON. The platform editor, CLI, MCP server, LSP, and GUI app all use the same checker.
 
-This package ships the `loominate check` CLI and the `loominate lsp` language server. The diagram UI component and GUI app described below are not part of this package; they are built on the checker's JSON output (syntax tree and diagnostics).
+This package ships the `loominate check` and `loominate fmt` CLI commands and the `loominate lsp` language server, as well as a VS Code extension in `editors/vscode` with a TextMate grammar (`editors/vscode/syntaxes/loom.tmLanguage.json`) and language configuration for `.loom` files. The library also provides `completeTemplate`, `hoverTemplate`, and `formatTemplate`. Completion and hover ask the same checker that reports diagnostics, so every tool gives the same answers. `formatTemplate` indents each line by two spaces per open `{` or `(`, removes trailing spaces, and keeps at most one blank line in a row; it neither joins nor splits lines and leaves the inside of strings as written, so formatting does not change template output. The diagram UI component and GUI app described below are not part of this package; they are built on the checker's JSON output (syntax tree and diagnostics).
 
 The diagram UI component loads the syntax tree and data definition and displays the selected view's data definition alongside the template syntax tree on a zoomable, scrollable canvas. Elements with errors are highlighted in the diagram. This UI component is embedded in the platform editor and GUI app so authors can locate errors visually (see "Goals" — Visualizable).
 
