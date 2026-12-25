@@ -97,7 +97,7 @@ const prepare = (source: string, options: CheckOptions): Prepared => {
  * compiled only when there are no diagnostics. A diagnostic inside a shared source carries the
  * name of the source in `loc.file`.
  */
-export const checkTemplate = (source: string, options: CheckOptions): CheckResult => {
+export const checkTemplate = (source: string, options: CheckOptions = {}): CheckResult => {
   const { nodes, diagnostics } = prepare(source, options);
   return { nodes, diagnostics };
 };
@@ -107,7 +107,7 @@ export const checkTemplate = (source: string, options: CheckOptions): CheckResul
  * types. Components are checked again, with the types of the props, in each template that
  * places them.
  */
-export const checkShared = (shared: SharedSources, options: CheckOptions): CheckResult => {
+export const checkShared = (shared: SharedSources, options: CheckOptions = {}): CheckResult => {
   const name = options.format ?? "html";
   const format = resolveFormat(name, options.formats);
   if (format === undefined) {
@@ -128,8 +128,11 @@ export type CompileResult =
   | { readonly ok: true; readonly program: Program }
   | { readonly ok: false; readonly diagnostics: readonly Diagnostic[] };
 
-/** Parses, checks, and compiles a template. Returns the diagnostics if there are any. */
-export const compileTemplate = (source: string, options: CheckOptions): CompileResult => {
+/**
+ * Parses, checks, and compiles a template. Returns the diagnostics if there are any. Without a
+ * schema in the options, the template reads any name from the data.
+ */
+export const compileTemplate = (source: string, options: CheckOptions = {}): CompileResult => {
   const { program, diagnostics } = prepare(source, options);
   if (program === undefined) return { ok: false, diagnostics };
   return { ok: true, program };

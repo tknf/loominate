@@ -13,10 +13,13 @@ import type {
 /** The name of the configuration file the CLI and the language server read. */
 export const CONFIG_FILE = "loominate.config.json";
 
-/** A view type: the templates, the data schema, and the output format they share. */
+/**
+ * A view type: the templates, the data schema, and the output format they share. Without a
+ * schema, the templates read any name from the data.
+ */
 export type ViewConfig = {
   readonly files: readonly string[];
-  readonly schema: string;
+  readonly schema?: string;
   readonly format?: string;
   readonly requiredComponents?: readonly string[];
   /** Files that define components the templates of this view can place. */
@@ -39,8 +42,8 @@ export type Config = {
 /** A view type with its paths resolved against the directory of the configuration file. */
 export type ResolvedView = {
   readonly files: readonly string[];
-  /** The absolute path of the schema file. */
-  readonly schemaPath: string;
+  /** The absolute path of the schema file, if the view has one. */
+  readonly schemaPath?: string;
   /** The absolute paths of the shared files. They are the names of the shared sources. */
   readonly sharedPaths: readonly string[];
   readonly options: CheckOptions;
@@ -131,7 +134,9 @@ const parseView = (value: unknown, index: number): ViewConfig => {
   if (!isRecord(value)) throw new Error(`${name} must be an object`);
   const { files, schema, format } = value;
   if (!isStringArray(files)) throw new Error(`${name}.files must be an array of strings`);
-  if (typeof schema !== "string") throw new Error(`${name}.schema must be a string`);
+  if (schema !== undefined && typeof schema !== "string") {
+    throw new Error(`${name}.schema must be a string`);
+  }
   if (format !== undefined && typeof format !== "string") {
     throw new Error(`${name}.format must be a string`);
   }
@@ -231,12 +236,13 @@ export const loadConfig = async (path: string): Promise<readonly ResolvedView[]>
   return Promise.all(
     config.views.map(async (view) => {
       const sharedPaths = (view.shared ?? []).map((file) => resolve(base, file));
+      const schemaPath = view.schema === undefined ? undefined : resolve(base, view.schema);
       return {
         files: view.files.map((file) => resolve(base, file)),
-        schemaPath: resolve(base, view.schema),
+        schemaPath,
         sharedPaths,
         options: {
-          schema: await readSchema(resolve(base, view.schema)),
+          schema: schemaPath === undefined ? undefined : await readSchema(schemaPath),
           common: config.common ?? [],
           platformComponents: config.platformComponents ?? {},
           requiredComponents: view.requiredComponents ?? [],

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from "node:fs/promises";
+import { access, readFile, writeFile } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -28,10 +28,10 @@ import { startLanguageServer } from "./lsp.ts";
 
 const USAGE = `Usage:
   loominate check [--config <file>] [--fix] [--json]
-  loominate check <file> --schema <schema.json> [--format <name>] [--common <a,b>]
+  loominate check <file> [--schema <schema.json>] [--format <name>] [--common <a,b>]
                   [--shared <a.loom,b.loom>] [--messages <messages.json>] [--fix] [--json]
   loominate render <file> --data <data.json> [--config <file>]
-  loominate render <file> --data <data.json> --schema <schema.json> [--format <name>]
+  loominate render <file> --data <data.json> [--schema <schema.json>] [--format <name>]
                    [--common <a,b>] [--shared <a.loom,b.loom>] [--messages <messages.json>]
   loominate fmt [--config <file>] [--check] [<file> ...]
   loominate lsp [--config <file>]
@@ -39,10 +39,12 @@ const USAGE = `Usage:
 The first form checks every template listed in ${CONFIG_FILE}. With --json, the output
 includes the syntax tree and the diagnostics of each file. With --fix, problems that have one
 certain correction, such as \`&&\` for \`and\`, are corrected in the files before the check.
+The second form checks the given files; without --schema, they read any name from the data.
 
 render checks one template and writes its output for the data of a JSON file. Without --schema,
-the template takes the view that lists it in ${CONFIG_FILE}. Data that does not match the schema
-is reported and nothing is rendered. Platform components write nothing.
+the template takes the view that lists it in ${CONFIG_FILE}, or, when there is no such file and
+no --config, it reads any name from the data. Data that does not match the schema is reported
+and nothing is rendered. Platform components write nothing.
 
 fmt formats the given files, or every template and shared file listed in ${CONFIG_FILE}.
 With --check, it changes nothing and exits with 1 if a file is not formatted.`;
@@ -98,7 +100,7 @@ const printResults = (results: readonly FileResult[], json: boolean): void => {
 };
 
 type ViewFlags = {
-  readonly schema: string;
+  readonly schema?: string;
   readonly format?: string;
   readonly common?: string;
   readonly shared?: string;
@@ -112,10 +114,10 @@ const viewOf = async (files: readonly string[], flags: ViewFlags): Promise<Resol
   const sharedPaths = list(flags.shared).map((file) => resolve(file));
   return {
     files: files.map((file) => resolve(file)),
-    schemaPath: resolve(flags.schema),
+    schemaPath: flags.schema === undefined ? undefined : resolve(flags.schema),
     sharedPaths,
     options: {
-      schema: await readSchema(resolve(flags.schema)),
+      schema: flags.schema === undefined ? undefined : await readSchema(resolve(flags.schema)),
       common: list(flags.common),
       format: flags.format,
       shared: await readShared(sharedPaths),
@@ -159,14 +161,13 @@ const runCheck = async (args: readonly string[]): Promise<number> => {
     process.stdout.write(`${USAGE}\n`);
     return 0;
   }
-  const { schema } = values;
-  if (positionals.length > 0 && schema === undefined) {
-    throw new Error("--schema is required when files are given");
+  if (positionals.length === 0 && values.schema !== undefined) {
+    throw new Error("--schema takes the files to check");
   }
   const load = async (): Promise<readonly ResolvedView[]> =>
-    schema === undefined
+    positionals.length === 0
       ? loadConfig(resolve(values.config ?? CONFIG_FILE))
-      : [await viewOf(positionals, { ...values, schema })];
+      : [await viewOf(positionals, values)];
   let views = await load();
   if (values.fix) {
     const fixed = await fixFiles(views.flatMap((view) => [...view.files, ...view.sharedPaths]));
@@ -210,8 +211,15 @@ const runRender = async (args: readonly string[]): Promise<number> => {
   if (values.data === undefined) throw new Error("--data is required");
   const file = resolve(name);
   let view: ResolvedView | undefined;
-  if (values.schema === undefined) {
-    const configPath = resolve(values.config ?? CONFIG_FILE);
+  const configPath = resolve(values.config ?? CONFIG_FILE);
+  const configured =
+    values.schema === undefined &&
+    (values.config !== undefined ||
+      (await access(configPath).then(
+        () => true,
+        () => false,
+      )));
+  if (configured) {
     view = (await loadConfig(configPath)).find((candidate) => candidate.files.includes(file));
     if (view === undefined) {
       throw new Error(
@@ -219,7 +227,7 @@ const runRender = async (args: readonly string[]): Promise<number> => {
       );
     }
   } else {
-    view = await viewOf([name], { ...values, schema: values.schema });
+    view = await viewOf([name], values);
   }
   const data = await readJson(resolve(values.data));
   const result = compileTemplate(await readFile(file, "utf8"), view.options);
@@ -228,7 +236,8 @@ const runRender = async (args: readonly string[]): Promise<number> => {
     return 1;
   }
   // Data that does not match the definition would render a page no real request produces.
-  const problems = validateData(view.options.schema, data);
+  const { schema } = view.options;
+  const problems = schema === undefined ? [] : validateData(schema, data);
   if (problems.length > 0) {
     const dataFile = relative(process.cwd(), resolve(values.data));
     for (const { path, message } of problems) {

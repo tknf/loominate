@@ -52,6 +52,18 @@ describe("loominate check", () => {
     expect(result.stdout).toMatch(/^bad\.loom:1:7 type\/unknown-field /);
   });
 
+  test("checks a file without a schema as a template that reads any name", () => {
+    const result = run(["check", "bad.loom"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("");
+  });
+
+  test("rejects --schema without files", () => {
+    const result = run(["check", "--schema", "schema.json"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("--schema takes the files to check");
+  });
+
   test("checks the templates the configuration file lists, as JSON", () => {
     const result = run(["check", "--json"]);
     expect(result.status).toBe(1);
@@ -251,6 +263,38 @@ describe("loominate render", () => {
     expect(result.stdout).toBe("<h1>A &amp; B</h1>");
   });
 
+  test("renders without a schema when there is no configuration file", async () => {
+    const sub = await setup("render-schemaless", {
+      "data.json": JSON.stringify({ title: "A & B", items: [{ name: "x" }] }),
+      "page.loom": "h1 { =title } each item in items { p { =item.name } }",
+    });
+    const result = runIn(sub, ["page.loom", "--data", "data.json"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("<h1>A &amp; B</h1><p>x</p>");
+  });
+
+  test("asks for a schema when the configuration does not list the template", async () => {
+    const sub = await setup("render-unlisted", {
+      "data.json": JSON.stringify({ title: "A" }),
+      "page.loom": "h1 { =title }",
+      "loominate.config.json": JSON.stringify({ views: [] }),
+    });
+    const result = runIn(sub, ["page.loom", "--data", "data.json"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("pass --schema");
+  });
+
+  test("renders a view the configuration lists without a schema", async () => {
+    const sub = await setup("render-config-schemaless", {
+      "data.json": JSON.stringify({ title: "A" }),
+      "page.loom": "h1 { =title }",
+      "loominate.config.json": JSON.stringify({ views: [{ files: ["page.loom"] }] }),
+    });
+    const result = runIn(sub, ["page.loom", "--data", "data.json"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("<h1>A</h1>");
+  });
+
   test("takes the view, the shared files, and the messages from the configuration", async () => {
     const sub = await setup("render-config", {
       "schema.json": JSON.stringify(SCHEMA),
@@ -342,8 +386,11 @@ describe("loominate render", () => {
 });
 
 describe("configuration", () => {
-  test("rejects a view without a schema", () => {
-    expect(() => parseConfig({ views: [{ files: ["a.loom"] }] })).toThrow("views[0].schema");
+  test("accepts a view without a schema and rejects a schema that is not a string", () => {
+    expect(parseConfig({ views: [{ files: ["a.loom"] }] }).views[0]?.schema).toBeUndefined();
+    expect(() => parseConfig({ views: [{ files: ["a.loom"], schema: 1 }] })).toThrow(
+      "views[0].schema must be a string",
+    );
   });
 
   test("keeps a component named __proto__ as an own property", () => {

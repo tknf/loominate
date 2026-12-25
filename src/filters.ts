@@ -91,6 +91,10 @@ const stringFilter = (fn: (value: string) => string): FilterDefinition => ({
   perItem: false,
 });
 
+/** The count an argument gives. A template checked without a schema may pass any literal. */
+const countOf = (arg: Literal | undefined): number =>
+  typeof arg === "number" && arg > 0 ? Math.floor(arg) : 0;
+
 /** Filter that takes a list and returns a list of the same item type with `maxItems` computed by `limit`. */
 const listFilter = (
   argKinds: readonly ArgKind[],
@@ -249,17 +253,17 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
   },
   take: listFilter(
     ["number"],
-    (max, args) => Math.min(max, typeof args[0] === "number" ? args[0] : 0),
-    (list, args) => list.slice(0, typeof args[0] === "number" ? args[0] : 0),
+    (max, args) => Math.min(max, countOf(args[0])),
+    (list, args) => list.slice(0, countOf(args[0])),
     (_, args) =>
       isNonNegativeInteger(args[0]) ? undefined : "argument must be a non-negative integer",
     // `take` copies only the items it keeps, so a long list costs no more than a short one.
-    (length, args) => Math.min(length, typeof args[0] === "number" ? args[0] : 0),
+    (length, args) => Math.min(length, countOf(args[0])),
   ),
   skip: listFilter(
     ["number"],
     (max) => max,
-    (list, args) => list.slice(typeof args[0] === "number" ? args[0] : 0),
+    (list, args) => list.slice(countOf(args[0])),
     (_, args) =>
       isNonNegativeInteger(args[0]) ? undefined : "argument must be a non-negative integer",
   ),
@@ -317,7 +321,10 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
     },
     run: (input, args, context) => {
       if (!Array.isArray(input)) return input;
-      const items = input.map(String);
+      // An item that is not a string or a number is written as nothing, as in an output.
+      const items = input.map((item) =>
+        typeof item === "string" || typeof item === "number" ? String(item) : "",
+      );
       const separator = String(args[0] ?? "");
       // Compute length before building the string and abort if it exceeds the output limit.
       const length =

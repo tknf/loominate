@@ -112,7 +112,8 @@ const coalesceSchema = (
 ): JsonSchema | undefined => (l !== undefined && describe(l).kind !== "null" ? l : (r ?? l));
 
 export type CompileOptions = {
-  readonly schema: JsonSchema;
+  /** The data schema the template was checked with, if it was checked with one. */
+  readonly schema?: JsonSchema;
   readonly common?: readonly string[];
   readonly platformComponents?: Readonly<Record<string, unknown>>;
   readonly filters?: Readonly<Record<string, PlatformFilter>>;
@@ -142,10 +143,19 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     format.base !== "tree" ? value : attr ? format.escapeAttr(value) : format.escapeText(value);
   const definitions = new Map<string, Extract<Node, { kind: "component" }>>();
   for (const node of nodes) if (node.kind === "component") definitions.set(node.name, node);
+  const rootSchema = options.schema;
   const rootEnv = new Map<string, Binding>();
-  for (const [name, schema] of Object.entries(linkSchema(options.schema).properties ?? {})) {
+  for (const [name, schema] of Object.entries(
+    rootSchema === undefined ? {} : (linkSchema(rootSchema).properties ?? {}),
+  )) {
     rootEnv.set(name, { id: name, e: { k: "v", v: { root: -1, keys: [name] } }, schema });
   }
+  /** The binding of a name, by the same rule as the checker's `lookup`. */
+  const lookup = (env: Env, name: string): Binding | undefined =>
+    env.get(name) ??
+    (rootSchema === undefined
+      ? { id: name, e: { k: "v", v: { root: -1, keys: [name] } }, schema: undefined }
+      : undefined);
   let slots = 0;
   let nextId = 0;
   const NO_FACTS: Facts = new Set();
@@ -162,7 +172,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
   const keyOf = (expr: Expr, env: Env): string | undefined => {
     if (expr.kind === "path") {
       const [first, ...rest] = expr.segments;
-      const binding = first === undefined ? undefined : env.get(first);
+      const binding = first === undefined ? undefined : lookup(env, first);
       return binding === undefined ? undefined : [binding.id, ...rest].join(".");
     }
     if (expr.kind === "filter") {
@@ -253,13 +263,21 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
             cost: values.reduce((sum, value) => sum + value.cost, input.cost + 1),
           };
         }
-        if (expr.name === "json" && input.schema !== undefined) {
-          const shape = shapeOf(input.schema);
-          if (shape.ok) {
+        if (expr.name === "json") {
+          const shape = input.schema === undefined ? undefined : shapeOf(input.schema);
+          if (shape?.ok === true) {
             return {
               e: { k: "json", e: input.e, shape: shape.shape },
               schema,
               cost: input.cost + shape.size,
+            };
+          }
+          // Without a schema, the value is written by what it holds when the template renders.
+          if (rootSchema === undefined) {
+            return {
+              e: { k: "json", e: input.e, shape: 1 },
+              schema,
+              cost: Number.POSITIVE_INFINITY,
             };
           }
         }
@@ -271,7 +289,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
       }
       case "path": {
         const [first, ...rest] = expr.segments;
-        const binding = first === undefined ? undefined : env.get(first);
+        const binding = first === undefined ? undefined : lookup(env, first);
         if (binding === undefined)
           return { e: { k: "lit", value: null }, schema: undefined, cost: 0 };
         if (binding.loopSlot !== undefined) {

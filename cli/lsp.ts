@@ -219,7 +219,10 @@ export const startLanguageServer = (configPath: string | undefined): void => {
   /** The files a loaded configuration was read from. */
   const watched = (path: string, views: readonly ResolvedView[]): string[] => [
     path,
-    ...views.flatMap((v) => [v.schemaPath, ...v.sharedPaths]),
+    ...views.flatMap((v) => [
+      ...(v.schemaPath === undefined ? [] : [v.schemaPath]),
+      ...v.sharedPaths,
+    ]),
   ];
 
   /** Reloads a configuration when the file or one of its schema or shared files changed. */

@@ -4,10 +4,12 @@ import { describe, type JsonSchema } from "./schema.ts";
 /**
  * How a value is written as JSON: `0` for a string, number, or boolean, `{ i }` for a list by
  * the shape of its items, and `{ f }` for an object by its declared fields in their order. A
- * field the definition does not declare is never written.
+ * field the definition does not declare is never written. `1` is a value without a definition,
+ * written by what it holds: every item of a list and every field of an object.
  */
 export type Shape =
   | 0
+  | 1
   | { readonly i: Shape }
   | { readonly f: readonly (readonly [string, Shape])[] };
 
@@ -100,14 +102,41 @@ export const writeJson = (
     if (!(length <= maxOutput)) throw new RenderLimitError("output", maxOutput);
     parts.push(text);
   };
+  const scalar = (value: unknown): void => {
+    if (typeof value === "string") push(JSON.stringify(value));
+    else if (typeof value === "boolean") push(String(value));
+    else push(typeof value === "number" && Number.isFinite(value) ? String(value) : "null");
+  };
+  /** Writes a value without a definition. A value nested deeper than `MAX_DEPTH` is `null`. */
+  const writeAny = (value: unknown, depth: number): void => {
+    tick();
+    if (Array.isArray(value)) {
+      if (depth >= MAX_DEPTH) return push("null");
+      push("[");
+      for (let i = 0; i < value.length; i++) {
+        if (i > 0) push(",");
+        writeAny(value[i], depth + 1);
+      }
+      push("]");
+    } else if (isRecord(value)) {
+      if (depth >= MAX_DEPTH) return push("null");
+      push("{");
+      let written = false;
+      for (const name of Object.keys(value)) {
+        if (value[name] === undefined) continue;
+        push(`${written ? "," : ""}${JSON.stringify(name)}:`);
+        written = true;
+        writeAny(value[name], depth + 1);
+      }
+      push("}");
+    } else scalar(value);
+  };
   const write = (value: unknown, shape: Shape): void => {
+    if (shape === 1) return writeAny(value, 0);
     tick();
     if (value === null || value === undefined) push("null");
-    else if (shape === 0) {
-      if (typeof value === "string") push(JSON.stringify(value));
-      else if (typeof value === "boolean") push(String(value));
-      else push(typeof value === "number" && Number.isFinite(value) ? String(value) : "null");
-    } else if ("i" in shape) {
+    else if (shape === 0) scalar(value);
+    else if ("i" in shape) {
       if (!Array.isArray(value)) return push("null");
       push("[");
       for (let i = 0; i < value.length; i++) {

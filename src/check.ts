@@ -58,8 +58,11 @@ import {
 export type PlatformComponent = { readonly props: readonly string[] };
 
 export type CheckOptions = {
-  /** Data schema for this view kind. */
-  readonly schema: JsonSchema;
+  /**
+   * Data schema for this view kind. Without one, every name that is not defined in the template
+   * is read from the data, and the types of the values are known only when the template renders.
+   */
+  readonly schema?: JsonSchema;
   /** Names of top-level fields common to all views and accessible from components. */
   readonly common?: readonly string[];
   readonly platformComponents?: Readonly<Record<string, PlatformComponent>>;
@@ -251,17 +254,28 @@ export const checkAndCompile = (
     format.base === "tree" && format.elements !== undefined ? new Set(format.elements) : undefined;
   const voidElements = new Set(format.base === "tree" ? format.voidElements : []);
   // Skip template checking for malformed or overly nested schemas to avoid exceptions or stack overflows.
-  const structureError = schemaStructureError(options.schema);
-  if (structureError !== undefined) return { diagnostics: [structureError] };
-  const linkedSchema = linkSchema(options.schema);
-  // Validate schema bounds first because later checks rely on them (e.g. maxItems).
-  diagnostics.push(
-    ...validateSchema(linkedSchema, {
-      descriptions: !disabled.has("schema/description"),
-      maxItems: !disabled.has("schema/max-items"),
-    }),
-  );
-  const rootProps = linkedSchema.properties ?? {};
+  const rootSchema = options.schema;
+  let rootProps: Readonly<Record<string, JsonSchema>> = {};
+  if (rootSchema !== undefined) {
+    const structureError = schemaStructureError(rootSchema);
+    if (structureError !== undefined) return { diagnostics: [structureError] };
+    const linkedSchema = linkSchema(rootSchema);
+    // Validate schema bounds first because later checks rely on them (e.g. maxItems).
+    diagnostics.push(
+      ...validateSchema(linkedSchema, {
+        descriptions: !disabled.has("schema/description"),
+        maxItems: !disabled.has("schema/max-items"),
+      }),
+    );
+    rootProps = linkedSchema.properties ?? {};
+  }
+  /**
+   * The binding of a name. Without a schema, a name no scope defines is a field of the data
+   * whose type is not known, in a component as well.
+   */
+  const lookup = (scope: Scope, name: string): Binding | undefined =>
+    scope.get(name) ??
+    (rootSchema === undefined ? { id: name, schema: { description: "unknown" } } : undefined);
   const rootScope = new Map<string, Binding>();
   for (const [name, schema] of Object.entries(rootProps)) rootScope.set(name, { id: name, schema });
   const commonScope = new Map<string, Binding>();
@@ -386,7 +400,7 @@ export const checkAndCompile = (
   const exprKeyUncached = (expr: Expr, scope: Scope): string | undefined => {
     if (expr.kind === "path") {
       const [first, ...rest] = expr.segments;
-      const binding = first === undefined ? undefined : scope.get(first);
+      const binding = first === undefined ? undefined : lookup(scope, first);
       return binding === undefined ? undefined : [binding.id, ...rest].join(".");
     }
     if (expr.kind === "filter") {
@@ -594,6 +608,8 @@ export const checkAndCompile = (
         }
         const result = filter.check(input, expr.args);
         if (!result.ok) {
+          // Without a schema, `json` writes a value by what it holds when the template renders.
+          if (rootSchema === undefined && expr.name === "json") return undefined;
           report("filter/type", `\`${expr.name}\`: ${result.message}`, expr.loc);
           return undefined;
         }
@@ -610,7 +626,7 @@ export const checkAndCompile = (
     }
     const [first, ...rest] = expr.segments;
     if (first === undefined) return undefined;
-    const binding = scope.get(first);
+    const binding = lookup(scope, first);
     if (binding === undefined) {
       observer?.unknown?.(
         expr.loc,
@@ -1648,9 +1664,12 @@ export const checkAndCompile = (
   // Only run compilation when there are no diagnostics.
   if (diagnostics.length > 0) return { diagnostics };
   const program = compile(nodes, options);
-  // Treat NaN maxOps as exceeding the limit. Where lists may have no `maxItems`, a template
-  // without a bound is accepted: the engine stops its rendering at the operation limit.
-  const unbounded = disabled.has("schema/max-items") && !Number.isFinite(program.maxOps);
+  // Treat NaN maxOps as exceeding the limit. Where lists may have no `maxItems`, or there is no
+  // schema, a template without a bound is accepted: the engine stops its rendering at the
+  // operation limit.
+  const unbounded =
+    (rootSchema === undefined || disabled.has("schema/max-items")) &&
+    !Number.isFinite(program.maxOps);
   if (!unbounded && !(program.maxOps <= limits.ops)) {
     report(
       "limit/ops",
