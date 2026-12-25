@@ -21,8 +21,8 @@ const STRUCTS: Readonly<Record<BaseForm, readonly StructType[]>> = {
   text: ["line"],
 };
 
-export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => {
-  const locate = createLocator(source);
+export const parseG = (source: string, base: BaseForm = "tree", file?: string): ParseResult => {
+  const locate = createLocator(source, file);
   const diagnostics: Diagnostic[] = [];
   let pos = 0;
   /** Number of enclosing `let` values. Inside one, the data form's syntax applies. */

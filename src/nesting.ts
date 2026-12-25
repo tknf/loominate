@@ -1,4 +1,5 @@
 import type { Node, ParseResult } from "./ast.ts";
+import { isComponentTag } from "./html.ts";
 import { PARSE_LIMITS } from "./limits.ts";
 
 const childrenOf = (node: Node): readonly (readonly Node[])[] => {
@@ -59,4 +60,36 @@ export const limitNesting = (result: ParseResult): ParseResult => {
           },
         ],
   };
+};
+
+/** Collects the names of components placed inside `list`. */
+export const placementsIn = (list: readonly Node[], out: Set<string>): Set<string> => {
+  for (const node of list) {
+    switch (node.kind) {
+      case "element":
+        if (isComponentTag(node.tag)) out.add(node.tag);
+        placementsIn(node.children, out);
+        break;
+      case "if":
+        placementsIn(node.consequent, out);
+        placementsIn(node.alternate, out);
+        break;
+      case "each":
+        placementsIn(node.body, out);
+        placementsIn(node.alternate, out);
+        break;
+      case "struct":
+        placementsIn(node.children, out);
+        break;
+      case "entry":
+      case "let":
+        placementsIn([node.value], out);
+        break;
+      case "component":
+      case "text":
+      case "output":
+        break;
+    }
+  }
+  return out;
 };

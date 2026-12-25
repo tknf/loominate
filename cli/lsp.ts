@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkTemplate, parse, type Diagnostic } from "../src/index.ts";
+import { checkShared, checkTemplate, parse, type Diagnostic } from "../src/index.ts";
 import { CONFIG_FILE, loadConfig, type ResolvedView } from "./config.ts";
 
 /** A JSON-RPC message of the Language Server Protocol. */
@@ -55,16 +55,23 @@ export const createMessageReader = (onMessage: (message: Message) => void) => {
   };
 };
 
-/** Converts a checker diagnostic (1-based) to an LSP diagnostic (0-based). */
-export const toLspDiagnostic = (d: Diagnostic) => {
-  const line = Math.max(0, d.loc.line - 1);
-  const character = Math.max(0, d.loc.column - 1);
+/**
+ * Converts a checker diagnostic (1-based) to an LSP diagnostic (0-based). A diagnostic inside a
+ * shared file other than `file` is shown at the start of the document, with its position in the
+ * message.
+ */
+export const toLspDiagnostic = (d: Diagnostic, file?: string) => {
+  const elsewhere = d.loc.file !== undefined && d.loc.file !== file;
+  const line = elsewhere ? 0 : Math.max(0, d.loc.line - 1);
+  const character = elsewhere ? 0 : Math.max(0, d.loc.column - 1);
   return {
     range: { start: { line, character }, end: { line, character: character + 1 } },
     severity: 1,
     code: d.code,
     source: "loominate",
-    message: d.message,
+    message: elsewhere
+      ? `${d.loc.file ?? ""}:${d.loc.line}:${d.loc.column}: ${d.message}`
+      : d.message,
   };
 };
 
@@ -111,21 +118,25 @@ export const startLanguageServer = (configPath: string | undefined): void => {
       ),
     );
 
-  /** Reloads a configuration when the file or one of its schema files changed. */
+  /** The files a loaded configuration was read from. */
+  const watched = (path: string, views: readonly ResolvedView[]): string[] => [
+    path,
+    ...views.flatMap((v) => [v.schemaPath, ...v.sharedPaths]),
+  ];
+
+  /** Reloads a configuration when the file or one of its schema or shared files changed. */
   const viewsOf = async (path: string): Promise<readonly ResolvedView[]> => {
     const cached = configs.get(path);
     if (cached !== undefined) {
-      const paths = [path, ...cached.views.map((v) => v.schemaPath)];
-      const mtimes = await mtimesOf(paths);
+      const mtimes = await mtimesOf(watched(path, cached.views));
       if (mtimes.every((m, i) => m === cached.mtimes[i])) return cached.views;
     }
     // Load again after reading the times, and cache only if no file changed in between, so a
     // change during loading cannot leave stale views with new times.
     const first = await loadConfig(path);
-    const paths = [path, ...first.map((v) => v.schemaPath)];
-    const mtimes = await mtimesOf(paths);
+    const mtimes = await mtimesOf(watched(path, first));
     const views = await loadConfig(path);
-    const after = await mtimesOf([path, ...views.map((v) => v.schemaPath)]);
+    const after = await mtimesOf(watched(path, views));
     if (after.length === mtimes.length && after.every((m, i) => m === mtimes[i])) {
       configs.set(path, { mtimes, views });
     }
@@ -139,9 +150,12 @@ export const startLanguageServer = (configPath: string | undefined): void => {
     if (config === undefined) return parse(text).diagnostics;
     const views = await viewsOf(config);
     const view = views.find((v) => v.files.includes(file));
-    return view === undefined
-      ? parse(text).diagnostics
-      : checkTemplate(text, view.options).diagnostics;
+    if (view !== undefined) return checkTemplate(text, view.options).diagnostics;
+    // A shared file is checked on its own, with the open text in place of the saved one.
+    const owner = views.find((v) => v.sharedPaths.includes(file));
+    if (owner === undefined) return parse(text).diagnostics;
+    const shared = { ...owner.options.shared, [file]: text };
+    return checkShared(shared, owner.options).diagnostics.filter((d) => d.loc.file === file);
   };
 
   const publish = (uri: string): void => {
@@ -154,7 +168,12 @@ export const startLanguageServer = (configPath: string | undefined): void => {
         if (shutdown || documents.get(uri) !== text) return;
         send({
           method: "textDocument/publishDiagnostics",
-          params: { uri, diagnostics: diagnostics.map(toLspDiagnostic) },
+          params: {
+            uri,
+            diagnostics: diagnostics.map((d) =>
+              toLspDiagnostic(d, uri.startsWith("file:") ? resolve(fileURLToPath(uri)) : undefined),
+            ),
+          },
         });
       },
       (error: unknown) => {

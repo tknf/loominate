@@ -8,6 +8,8 @@ import { guardsOf, narrowVariants } from "./guards.ts";
 import { compile } from "./compile.ts";
 import { BUILTIN_FORMATS, HTML_FORMAT, resolveFormat, type OutputFormat } from "./formats.ts";
 import { checkStructure } from "./structure.ts";
+import { placementsIn } from "./nesting.ts";
+import type { SharedSources } from "./shared.ts";
 import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
 import { ownValue } from "./own.ts";
 import {
@@ -62,6 +64,11 @@ export type CheckOptions = {
   readonly format?: string;
   /** Formats the platform registers, in addition to the built-in ones. */
   readonly formats?: Readonly<Record<string, OutputFormat>>;
+  /**
+   * Shared sources by name, each defining components that templates can place. `checkTemplate`
+   * and `compileTemplate` add the components a template reaches; `check` expects them in `nodes`.
+   */
+  readonly shared?: SharedSources;
 };
 
 /** Output position. Each position permits a different set of types. */
@@ -1402,38 +1409,6 @@ const checkShape = (
     }
   };
   visit(nodes, 0);
-};
-
-/** Collects the names of components placed inside `list`. */
-const placementsIn = (list: readonly Node[], out: Set<string>): Set<string> => {
-  for (const node of list) {
-    switch (node.kind) {
-      case "element":
-        if (isComponentTag(node.tag)) out.add(node.tag);
-        placementsIn(node.children, out);
-        break;
-      case "if":
-        placementsIn(node.consequent, out);
-        placementsIn(node.alternate, out);
-        break;
-      case "each":
-        placementsIn(node.body, out);
-        placementsIn(node.alternate, out);
-        break;
-      case "struct":
-        placementsIn(node.children, out);
-        break;
-      case "entry":
-      case "let":
-        placementsIn([node.value], out);
-        break;
-      case "component":
-      case "text":
-      case "output":
-        break;
-    }
-  }
-  return out;
 };
 
 /**

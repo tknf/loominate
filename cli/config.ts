@@ -11,6 +11,8 @@ export type ViewConfig = {
   readonly schema: string;
   readonly format?: string;
   readonly requiredComponents?: readonly string[];
+  /** Files that define components the templates of this view can place. */
+  readonly shared?: readonly string[];
 };
 
 export type Config = {
@@ -25,6 +27,8 @@ export type ResolvedView = {
   readonly files: readonly string[];
   /** The absolute path of the schema file. */
   readonly schemaPath: string;
+  /** The absolute paths of the shared files. They are the names of the shared sources. */
+  readonly sharedPaths: readonly string[];
   readonly options: CheckOptions;
 };
 
@@ -70,6 +74,7 @@ const parseView = (value: unknown, index: number): ViewConfig => {
     schema,
     format,
     requiredComponents: optionalStrings(value["requiredComponents"], `${name}.requiredComponents`),
+    shared: optionalStrings(value["shared"], `${name}.shared`),
   };
 };
 
@@ -103,22 +108,36 @@ export const readSchema = async (path: string): Promise<JsonSchema> => {
   return schema;
 };
 
+/** Reads shared files into sources named by their absolute paths. `undefined` when there are none. */
+export const readShared = async (
+  paths: readonly string[],
+): Promise<Readonly<Record<string, string>> | undefined> => {
+  if (paths.length === 0) return undefined;
+  const sources = await Promise.all(paths.map((path) => readFile(path, "utf8")));
+  return Object.fromEntries(paths.map((path, i) => [path, sources[i] ?? ""]));
+};
+
 /** Reads a configuration file and resolves the views it lists. */
 export const loadConfig = async (path: string): Promise<readonly ResolvedView[]> => {
   const config = parseConfig(await readJson(path));
   const base = dirname(path);
   return Promise.all(
-    config.views.map(async (view) => ({
-      files: view.files.map((file) => resolve(base, file)),
-      schemaPath: resolve(base, view.schema),
-      options: {
-        schema: await readSchema(resolve(base, view.schema)),
-        common: config.common ?? [],
-        platformComponents: config.platformComponents ?? {},
-        requiredComponents: view.requiredComponents ?? [],
-        messageKeys: config.messageKeys,
-        format: view.format,
-      },
-    })),
+    config.views.map(async (view) => {
+      const sharedPaths = (view.shared ?? []).map((file) => resolve(base, file));
+      return {
+        files: view.files.map((file) => resolve(base, file)),
+        schemaPath: resolve(base, view.schema),
+        sharedPaths,
+        options: {
+          schema: await readSchema(resolve(base, view.schema)),
+          common: config.common ?? [],
+          platformComponents: config.platformComponents ?? {},
+          requiredComponents: view.requiredComponents ?? [],
+          messageKeys: config.messageKeys,
+          format: view.format,
+          shared: await readShared(sharedPaths),
+        },
+      };
+    }),
   );
 };

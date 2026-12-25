@@ -1,7 +1,10 @@
 import type { Loc } from "./ast.ts";
 
-/** Create a function that converts a character offset to line and column numbers. */
-export const createLocator = (source: string): ((offset: number) => Loc) => {
+/**
+ * Create a function that converts a character offset to line and column numbers. Positions of a
+ * shared source carry its name in `file`.
+ */
+export const createLocator = (source: string, file?: string): ((offset: number) => Loc) => {
   const lineStarts = [0];
   for (let i = 0; i < source.length; i++) {
     if (source[i] === "\n") lineStarts.push(i + 1);
@@ -15,7 +18,8 @@ export const createLocator = (source: string): ((offset: number) => Loc) => {
       if (start <= offset) low = mid;
       else high = mid - 1;
     }
-    return { line: low + 1, column: offset - (lineStarts[low] ?? 0) + 1 };
+    const loc = { line: low + 1, column: offset - (lineStarts[low] ?? 0) + 1 };
+    return file === undefined ? loc : { ...loc, file };
   };
 };
 

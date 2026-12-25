@@ -74,6 +74,60 @@ describe("loominate check", () => {
   });
 });
 
+describe("loominate check with shared files", () => {
+  beforeAll(async () => {
+    await writeFile(join(dir, "parts.loom"), "component Title(text) { h1 { =text } }");
+    await writeFile(join(dir, "broken.loom"), "component Broken() { dvi { } }");
+    await writeFile(join(dir, "page.loom"), "Title(text=title)");
+    await writeFile(join(dir, "wrong.loom"), "Title(text=title)\nBroken()");
+    await writeFile(
+      join(dir, "shared.config.json"),
+      JSON.stringify({
+        views: [
+          { files: ["page.loom"], schema: "schema.json", shared: ["parts.loom", "broken.loom"] },
+        ],
+      }),
+    );
+  });
+
+  test("a template places a component of a file given with --shared", () => {
+    const result = run(["check", "page.loom", "--schema", "schema.json", "--shared", "parts.loom"]);
+    expect(result.stdout).toBe("");
+    expect(result.status).toBe(0);
+  });
+
+  test("a problem inside a shared file names that file and the template", () => {
+    const result = run([
+      "check",
+      "wrong.loom",
+      "--schema",
+      "schema.json",
+      "--shared",
+      "parts.loom,broken.loom",
+    ]);
+    expect(result.status).toBe(1);
+    const lines = result.stdout.trim().split("\n");
+    expect(lines).toContainEqual(
+      expect.stringMatching(/^broken\.loom:1:22 structure\/unknown-element /),
+    );
+    expect(lines).toContainEqual(expect.stringMatching(/\(placed in wrong\.loom\)$/));
+  });
+
+  test("the shared files of a view are checked on their own", () => {
+    const result = run(["check", "--config", "shared.config.json", "--json"]);
+    expect(result.status).toBe(1);
+    const parsed: unknown = JSON.parse(result.stdout);
+    expect(parsed).toEqual([
+      expect.objectContaining({ file: join(dir, "parts.loom"), diagnostics: [] }),
+      expect.objectContaining({
+        file: join(dir, "broken.loom"),
+        diagnostics: [expect.objectContaining({ code: "structure/unknown-element" })],
+      }),
+      expect.objectContaining({ file: join(dir, "page.loom"), diagnostics: [] }),
+    ]);
+  });
+});
+
 describe("configuration", () => {
   test("rejects a view without a schema", () => {
     expect(() => parseConfig({ views: [{ files: ["a.loom"] }] })).toThrow("views[0].schema");
@@ -85,6 +139,14 @@ describe("configuration", () => {
       views: [],
     });
     expect(Object.hasOwn(config.platformComponents ?? {}, "__proto__")).toBe(true);
+  });
+
+  test("accepts shared files of a view and rejects a value that is not a list", () => {
+    const config = parseConfig({ views: [{ files: [], schema: "s.json", shared: ["a.loom"] }] });
+    expect(config.views[0]?.shared).toEqual(["a.loom"]);
+    expect(() =>
+      parseConfig({ views: [{ files: [], schema: "s.json", shared: "a.loom" }] }),
+    ).toThrow("views[0].shared");
   });
 
   test("accepts platform components and a format", () => {
@@ -114,6 +176,16 @@ describe("language server", () => {
     const body = JSON.stringify({ jsonrpc: "2.0", method: "initialized" });
     read(Buffer.from(`X-Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`));
     expect(methods).toEqual([]);
+  });
+
+  test("shows a problem inside another file at the start of the document", () => {
+    const loc = { line: 4, column: 5, file: "/x/parts.loom" };
+    const d = toLspDiagnostic({ code: "x", message: "m", loc }, "/x/page.loom");
+    expect(d.range.start).toEqual({ line: 0, character: 0 });
+    expect(d.message).toBe("/x/parts.loom:4:5: m");
+    const own = toLspDiagnostic({ code: "x", message: "m", loc }, "/x/parts.loom");
+    expect(own.range.start).toEqual({ line: 3, character: 4 });
+    expect(own.message).toBe("m");
   });
 
   test("converts 1-based positions to 0-based ranges", () => {

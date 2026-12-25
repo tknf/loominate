@@ -1,5 +1,8 @@
-/** Position in a template. Lines and columns are 1-based. */
-export type Loc = { readonly line: number; readonly column: number };
+/**
+ * Position in a template. Lines and columns are 1-based. `file` is the name of a shared source
+ * when the position is inside one, and absent for the template itself.
+ */
+export type Loc = { readonly line: number; readonly column: number; readonly file?: string };
 
 export type Expr =
   | { readonly kind: "path"; readonly segments: readonly string[]; readonly loc: Loc }
