@@ -3,6 +3,7 @@
  * parser and the checker add these to their messages so an error names the fix.
  */
 
+import { FORBIDDEN_ELEMENTS } from "./html.ts";
 import { ownValue } from "./own.ts";
 
 const LOOP = "loops are written as `each item in list { }`";
@@ -77,13 +78,22 @@ const FORBIDDEN_ELEMENT_HINTS: Readonly<Record<string, string>> = {
   form: `a form sends data to the platform, so ${BY_PLATFORM}`,
 };
 
+const ALLOW = "or have the platform allow it with the `security` option";
+
 /** Where to write what a forbidden element does. */
 export const forbiddenElementHint = (tag: string): string =>
-  ownValue(FORBIDDEN_ELEMENT_HINTS, tag) ?? `it loads another document or program; ${BY_PLATFORM}`;
+  `${
+    ownValue(FORBIDDEN_ELEMENT_HINTS, tag) ??
+    (FORBIDDEN_ELEMENTS.has(tag)
+      ? `it loads another document or program; ${BY_PLATFORM}`
+      : "the platform does not allow it")
+  }, ${ALLOW}`;
 
 /** Where to write what a forbidden attribute does: `style`, or an event handler such as `onclick`. */
-export const forbiddenAttributeHint = (name: string): string | undefined =>
-  name === "style" ? STYLE : name.startsWith("on") ? SCRIPT : undefined;
+export const forbiddenAttributeHint = (name: string): string | undefined => {
+  const hint = name === "style" ? STYLE : name.startsWith("on") ? SCRIPT : undefined;
+  return hint === undefined ? undefined : `${hint}, ${ALLOW}`;
+};
 
 /** Filters of other template languages, with the way to get the same result here. */
 export const FOREIGN_FILTERS: Readonly<Record<string, string>> = {

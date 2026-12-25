@@ -1,6 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import type { CheckOptions, JsonSchema, PlatformComponent } from "../src/index.ts";
+import type {
+  CheckOptions,
+  JsonSchema,
+  OptionalRule,
+  PlatformComponent,
+  SecurityRules,
+} from "../src/index.ts";
 
 /** The name of the configuration file the CLI and the language server read. */
 export const CONFIG_FILE = "loominate.config.json";
@@ -21,6 +27,10 @@ export type Config = {
   readonly messageKeys?: readonly string[];
   /** A JSON file of messages by key, in any one language. */
   readonly messages?: string;
+  /** The rules of the HTML format. `false` turns every rule off. */
+  readonly security?: SecurityRules | false;
+  /** Rules to turn off, by their diagnostic code. */
+  readonly disable?: readonly OptionalRule[];
   readonly views: readonly ViewConfig[];
 };
 
@@ -68,6 +78,51 @@ const parsePlatformComponents = (
   );
 };
 
+const parseSecurity = (value: unknown): SecurityRules | false | undefined => {
+  if (value === undefined || value === false) return value;
+  if (!isRecord(value)) throw new Error("security must be false or an object");
+  const { urlSchemes, externalResources } = value;
+  if (externalResources !== undefined && typeof externalResources !== "boolean") {
+    throw new Error("security.externalResources must be true or false");
+  }
+  const forbiddenElements = optionalStrings(
+    value["forbiddenElements"],
+    "security.forbiddenElements",
+  );
+  const forbiddenAttributes = optionalStrings(
+    value["forbiddenAttributes"],
+    "security.forbiddenAttributes",
+  );
+  return {
+    ...(forbiddenElements === undefined ? {} : { forbiddenElements }),
+    ...(forbiddenAttributes === undefined ? {} : { forbiddenAttributes }),
+    ...(urlSchemes === undefined
+      ? {}
+      : { urlSchemes: urlSchemes === false ? false : optionalStrings(urlSchemes, URL_SCHEMES) }),
+    ...(externalResources === undefined ? {} : { externalResources }),
+  };
+};
+
+const URL_SCHEMES = "security.urlSchemes";
+const OPTIONAL_RULES = [
+  "a11y/img-alt",
+  "structure/unknown-element",
+  "schema/description",
+] as const satisfies readonly OptionalRule[];
+
+const isOptionalRule = (value: string): value is OptionalRule =>
+  OPTIONAL_RULES.some((rule) => rule === value);
+
+const parseDisable = (value: unknown): readonly OptionalRule[] | undefined => {
+  const rules = optionalStrings(value, "disable");
+  if (rules === undefined) return undefined;
+  const known = rules.filter(isOptionalRule);
+  if (known.length !== rules.length) {
+    throw new Error(`disable accepts only ${OPTIONAL_RULES.join(", ")}`);
+  }
+  return known;
+};
+
 const parseView = (value: unknown, index: number): ViewConfig => {
   const name = `views[${index}]`;
   if (!isRecord(value)) throw new Error(`${name} must be an object`);
@@ -96,6 +151,8 @@ export const parseConfig = (value: unknown): Config => {
     platformComponents: parsePlatformComponents(value["platformComponents"]),
     messageKeys: optionalStrings(value["messageKeys"], "messageKeys"),
     messages: optionalString(value["messages"], "messages"),
+    security: parseSecurity(value["security"]),
+    disable: parseDisable(value["disable"]),
     views: views.map(parseView),
   };
 };
@@ -160,6 +217,8 @@ export const loadConfig = async (path: string): Promise<readonly ResolvedView[]>
           requiredComponents: view.requiredComponents ?? [],
           messageKeys: config.messageKeys,
           messages,
+          security: config.security,
+          disable: config.disable,
           format: view.format,
           shared: await readShared(sharedPaths),
         },

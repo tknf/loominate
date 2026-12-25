@@ -640,13 +640,19 @@ type ValidateTask = {
 
 /**
  * Validate that a schema fits within Loominate's accepted subset.
- * Requires `description` on all schemas and `maxItems` + `items` on all arrays.
+ * Requires `description` on all schemas, unless `descriptions` is false, and `maxItems` + `items`
+ * on all arrays.
  * Traverses iteratively to avoid stack overflow on deeply nested schemas.
  */
-export const validateSchema = (root: JsonSchema): Diagnostic[] => {
+export const validateSchema = (root: JsonSchema, descriptions = true): Diagnostic[] => {
   const error = schemaStructureError(root);
   if (error !== undefined) return [error];
-  const diagnostics: Diagnostic[] = [];
+  const found: Diagnostic[] = [];
+  validateAll(root, found);
+  return descriptions ? found : found.filter((d) => d.code !== "schema/description");
+};
+
+const validateAll = (root: JsonSchema, diagnostics: Diagnostic[]): void => {
   /** Visited schemas. Definitions shared via `$defs` may appear both as `anyOf` members and standalone. */
   const visited = new Map<JsonSchema, "member" | "full">();
   const tasks: ValidateTask[] = [{ schema: root, path: "$", member: false }];
@@ -658,7 +664,6 @@ export const validateSchema = (root: JsonSchema): Diagnostic[] => {
       if (child !== undefined) tasks.push(child);
     }
   }
-  return diagnostics;
 };
 
 /** Validate one schema and return child tasks to validate next. */

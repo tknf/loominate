@@ -18,7 +18,7 @@ import {
 import { DEFAULT_LIMITS, RenderLimitError } from "./limits.ts";
 import { fillMessage } from "./message.ts";
 import { ownValue } from "./own.ts";
-import { isSafeCssValue, isSafeUrl } from "./url.ts";
+import { hasSchemeOf, isSafeCssValue, isSafeUrl } from "./url.ts";
 
 export { RenderLimitError };
 
@@ -88,6 +88,8 @@ class Renderer {
   readonly depths: number[];
   readonly escapeText: ((value: string) => string) | undefined;
   readonly escapeAttr: ((value: string) => string) | undefined;
+  /** The URL schemes the platform set, or `undefined` for the default ones. */
+  readonly schemes: ReadonlySet<string> | undefined;
   /** Data form: the open containers and the number of members or items each has. */
   readonly containers: Container[] = [];
   /** Table form: the number of cells of the current row. */
@@ -117,6 +119,7 @@ class Renderer {
     this.depths = zeros(program.components.length);
     this.escapeText = format.base === "tree" ? format.escapeText : undefined;
     this.escapeAttr = format.base === "tree" ? format.escapeAttr : undefined;
+    this.schemes = program.schemes === undefined ? undefined : new Set(program.schemes);
   }
 
   tick(n: number): void {
@@ -252,9 +255,12 @@ class Renderer {
     else if (esc === Escape.attr) this.write(escapeAttr(s));
     // A value with a `url()` that refers outside the document is not output.
     else if (esc === Escape.css) this.write(isSafeCssValue(s) ? escapeAttr(s) : "");
-    else if (esc === Escape.url || esc === Escape.urlList)
-      this.write(escapeAttr(isSafeUrl(s, esc === Escape.urlList) ? s : UNSAFE_URL_REPLACEMENT));
-    else this.write(s);
+    else if (esc === Escape.url || esc === Escape.urlList) {
+      const list = esc === Escape.urlList;
+      const { schemes } = this;
+      const safe = schemes === undefined ? isSafeUrl(s, list) : hasSchemeOf(s, list, schemes);
+      this.write(escapeAttr(safe ? s : UNSAFE_URL_REPLACEMENT));
+    } else this.write(s);
   }
 
   /** Data form: outputs the item separator when the innermost container is an array. */

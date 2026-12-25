@@ -7,7 +7,8 @@ import {
   forbiddenAttributeHint,
   forbiddenElementHint,
 } from "./hints.ts";
-import { FORBIDDEN_ELEMENTS, KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
+import { KNOWN_ELEMENTS, RAW_TEXT_ELEMENTS, isComponentTag } from "./html.ts";
+import { resolveSecurity, type OptionalRule, type SecurityRules } from "./security.ts";
 import { BUILTIN_FILTERS, filterKey, toFilterDefinition, type PlatformFilter } from "./filters.ts";
 import { coalesceOperands } from "./expr.ts";
 import { guardsOf, narrowVariants } from "./guards.ts";
@@ -24,10 +25,10 @@ import { ownValue } from "./own.ts";
 import {
   CSS_URL_ATTRIBUTES,
   EXTERNAL_URL,
-  SAFE_URL,
   URL_ATTRIBUTES,
   URL_LIST_ATTRIBUTES,
   isSafeCssValue,
+  schemeOf,
   urlParts,
 } from "./url.ts";
 import {
@@ -84,6 +85,14 @@ export type CheckOptions = {
    * and `compileTemplate` add the components a template reaches; `check` expects them in `nodes`.
    */
   readonly shared?: SharedSources;
+  /**
+   * The rules of the HTML format that limit what a template can write: forbidden elements and
+   * attributes, URL schemes, and external resources. Omitted rules keep their defaults
+   * (`DEFAULT_SECURITY`); `false` turns every rule off, for templates the platform trusts.
+   */
+  readonly security?: SecurityRules | false;
+  /** Rules to turn off, by their diagnostic code. */
+  readonly disable?: readonly OptionalRule[];
 };
 
 /**
@@ -129,11 +138,6 @@ type StackEntry = {
  * Facts learned from conditions: keys known to be non-null and `key=value` equalities.
  */
 type Guards = ReadonlySet<string>;
-
-/** CSS attributes whose `url()` values are validated (see `CSS_URL_ATTRIBUTES` in `url.ts`). */
-/** Attributes forbidden in templates because they execute scripts or set inline styles. */
-const isForbiddenAttribute = (name: string): boolean =>
-  name === "style" || name.startsWith("on") || name === "srcdoc";
 
 /**
  * Attributes whose URL the browser fetches before display or interaction. `href` fetches
@@ -239,6 +243,8 @@ export const checkAndCompile = (
     }
   }
   const isHtmlFormat = format === BUILTIN_FORMATS.html;
+  const security = resolveSecurity(options.security);
+  const disabled = new Set<string>(options.disable ?? []);
   const outputPosition: Position = format.base === "data" ? "data" : "text";
   const allowedElements =
     format.base === "tree" && format.elements !== undefined ? new Set(format.elements) : undefined;
@@ -248,7 +254,7 @@ export const checkAndCompile = (
   if (structureError !== undefined) return { diagnostics: [structureError] };
   const linkedSchema = linkSchema(options.schema);
   // Validate schema bounds first because later checks rely on them (e.g. maxItems).
-  diagnostics.push(...validateSchema(linkedSchema));
+  diagnostics.push(...validateSchema(linkedSchema, !disabled.has("schema/description")));
   const rootProps = linkedSchema.properties ?? {};
   const rootScope = new Map<string, Binding>();
   for (const [name, schema] of Object.entries(rootProps)) rootScope.set(name, { id: name, schema });
@@ -1152,24 +1158,30 @@ export const checkAndCompile = (
   const checkStaticUrl = (tag: string, name: string, attr: Attr): void => {
     if (attr.value.kind !== "static" || !URL_ATTRIBUTES.has(name)) return;
     const urls = urlParts(attr.value.value, URL_LIST_ATTRIBUTES.has(name));
-    if (isResourceAttribute(tag, name) && urls.some((url) => EXTERNAL_URL.test(url))) {
+    const local = isResourceAttribute(tag, name) && !security.externalResources;
+    if (local && urls.some((url) => EXTERNAL_URL.test(url))) {
       report(
         "security/external-resource",
         `${attr.name} attribute cannot load external resources`,
         attr.loc,
       );
     }
-    if (urls.some((url) => /^javascript:/i.test(url))) {
+    const { schemes } = security;
+    if (schemes === undefined) return;
+    const used = urls.map(schemeOf).filter((scheme) => scheme !== undefined);
+    if (used.includes("javascript") && !schemes.has("javascript")) {
       report("security/javascript-url", "`javascript:` URLs are not allowed", attr.loc);
-    } else if (isResourceAttribute(tag, name)) {
+    } else if (local) {
       // Resource attributes only allow relative URLs (`mailto:` has no meaning for them).
-      if (urls.some((url) => !SAFE_URL.test(url) || /^mailto:/i.test(url))) {
+      // `http:` and `https:` are reported above as external resources.
+      if (used.some((scheme) => scheme !== "http" && scheme !== "https")) {
         report("security/unsafe-url", `${attr.name} attribute only allows relative URLs`, attr.loc);
       }
-    } else if (urls.some((url) => !SAFE_URL.test(url))) {
+    } else if (used.some((scheme) => !schemes.has(scheme))) {
+      const allowed = [...schemes].map((scheme) => `${scheme}:, `).join("");
       report(
         "security/unsafe-url",
-        `${attr.name} attribute only allows http:, https:, mailto:, or relative URLs`,
+        `${attr.name} attribute only allows ${allowed}${schemes.size === 0 ? "" : "or "}relative URLs`,
         attr.loc,
       );
     }
@@ -1184,7 +1196,9 @@ export const checkAndCompile = (
     const target = attr.value.value.trim().toLowerCase();
     // Reject targeting `attributeName` itself because the mutated attribute cannot be statically known.
     return (
-      !URL_ATTRIBUTES.has(target) && !isForbiddenAttribute(target) && target !== "attributename"
+      !(URL_ATTRIBUTES.has(target) && security.schemes !== undefined) &&
+      !security.forbidsAttribute(target) &&
+      target !== "attributename"
     );
   };
 
@@ -1194,12 +1208,46 @@ export const checkAndCompile = (
    */
   const checkCssUrl = (name: string, attr: Attr): void => {
     if (attr.value.kind !== "static" || !CSS_URL_ATTRIBUTES.has(name)) return;
+    if (security.externalResources) return;
     if (!isSafeCssValue(attr.value.value)) {
       report(
         "security/external-resource",
         `\`url()\` in ${attr.name} attribute may only reference \`#id\` in the same document`,
         attr.loc,
       );
+    }
+  };
+
+  /**
+   * Checks the children of an element whose text the browser reads as JavaScript or CSS. The
+   * text is output as written, so no value can be put in it and it cannot end the element.
+   */
+  const checkRawText = (tag: string, list: readonly Node[]): void => {
+    for (const node of list) {
+      if (node.kind === "if") {
+        checkRawText(tag, node.consequent);
+        checkRawText(tag, node.alternate);
+      } else if (node.kind === "each") {
+        checkRawText(tag, node.body);
+        checkRawText(tag, node.alternate);
+      } else if (node.kind !== "text") {
+        report(
+          "structure/raw-text",
+          `<${tag}> holds only text, which is output as written; pass a value through an attribute of an element, like \`data-id=id\``,
+          node.loc,
+        );
+      } else if (
+        node.value.toLowerCase().includes(`</${tag}`) ||
+        (tag === "script" && node.value.includes("<!--"))
+      ) {
+        report(
+          "structure/raw-text",
+          tag === "script"
+            ? "the text of <script> cannot contain `</script` or `<!--`; in a JavaScript string, write `<\\/script` and `<\\!--`"
+            : "the text of <style> cannot contain `</style`",
+          node.loc,
+        );
+      }
     }
   };
 
@@ -1229,13 +1277,19 @@ export const checkAndCompile = (
     if (voidElements.has(tag) && node.children.length > 0) {
       report("structure/void-children", `<${node.tag}> cannot have children`, node.loc);
     }
-    if (FORBIDDEN_ELEMENTS.has(tag)) {
+    if (security.forbidsElement(tag)) {
       report(
         "security/forbidden-element",
         `<${node.tag}> is not allowed; ${forbiddenElementHint(tag)}`,
         node.loc,
       );
-    } else if (!tag.includes("-") && !KNOWN_ELEMENTS.has(tag)) {
+    } else if (RAW_TEXT_ELEMENTS.has(tag)) {
+      checkRawText(tag, node.children);
+    } else if (
+      !tag.includes("-") &&
+      !KNOWN_ELEMENTS.has(tag) &&
+      !disabled.has("structure/unknown-element")
+    ) {
       // A name with a hyphen is a custom element; any other unknown name is a typo.
       const closest = closestName(tag, [...KNOWN_ELEMENTS]);
       const hint =
@@ -1264,7 +1318,7 @@ export const checkAndCompile = (
         report("syntax/unknown-directive", `unknown directive ${attr.name}`, attr.loc);
         continue;
       }
-      if (isForbiddenAttribute(name)) {
+      if (security.forbidsAttribute(name)) {
         const hint = forbiddenAttributeHint(name);
         report(
           "security/forbidden-attribute",
@@ -1273,7 +1327,7 @@ export const checkAndCompile = (
         );
         continue;
       }
-      if (name === "attributename" && !isSafeAnimationTarget(attr)) {
+      if (name === "attributename" && security.limitsAttributes && !isSafeAnimationTarget(attr)) {
         report(
           "security/forbidden-attribute",
           "SVG animation cannot target URL attributes; attributeName must be a static attribute name",
@@ -1287,7 +1341,8 @@ export const checkAndCompile = (
         checkCssUrl(name, attr);
         continue;
       }
-      resolve(attr.value.expr, scope, valueGuards, URL_ATTRIBUTES.has(name) ? "url" : "attr");
+      const url = URL_ATTRIBUTES.has(name) && security.schemes !== undefined;
+      resolve(attr.value.expr, scope, valueGuards, url ? "url" : "attr");
     }
     if (tag === "template" && node.attrs.length > 0) {
       report(
@@ -1296,7 +1351,7 @@ export const checkAndCompile = (
         node.loc,
       );
     }
-    if (tag === "img" && !seen.has("alt")) {
+    if (tag === "img" && !seen.has("alt") && !disabled.has("a11y/img-alt")) {
       report("a11y/img-alt", "<img> is missing alt text (alt attribute)", node.loc);
     }
     walk(node.children, scope, guards, componentStack);

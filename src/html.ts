@@ -83,6 +83,9 @@ export const FORBIDDEN_ELEMENTS: ReadonlySet<string> = new Set([
   "noscript",
 ]);
 
+/** Elements whose text the browser reads as JavaScript or CSS: it is output as written. */
+export const RAW_TEXT_ELEMENTS: ReadonlySet<string> = new Set(["script", "style"]);
+
 /**
  * Element names of the HTML Standard, SVG 2, and MathML Core, in lowercase. A name outside this
  * list without a hyphen is a typo; a name with a hyphen is a custom element.

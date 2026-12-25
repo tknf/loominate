@@ -132,7 +132,7 @@ export type ComponentProgram = {
  * Version of the IR. It changes whenever a stored program of an older engine would not render
  * correctly, so the engine can reject the program instead of producing wrong output.
  */
-export const IR_VERSION = 2;
+export const IR_VERSION = 3;
 
 /** Error thrown when a program was compiled for another IR version. Compile the template again. */
 export class IrVersionError extends Error {
@@ -156,4 +156,9 @@ export type Program = {
   readonly slots: number;
   /** Maximum operation count computed from the schema's `maxItems`. */
   readonly maxOps: number;
+  /**
+   * The URL schemes a value of a URL attribute may have, in lowercase, when the platform set
+   * them. Without it, the default schemes apply.
+   */
+  readonly schemes?: readonly string[];
 };

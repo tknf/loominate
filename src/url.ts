@@ -133,3 +133,16 @@ const isSafeUrlPart = (url: string): boolean =>
 
 export const isSafeUrl = (value: string, list: boolean): boolean =>
   list ? urlParts(value, list).every(isSafeUrlPart) : isSafeUrlPart(normalizeUrl(value));
+
+/** The scheme of a normalized URL in lowercase, or `undefined` for a URL without a scheme. */
+export const schemeOf = (url: string): string | undefined => {
+  const match = /^([^:/?#]*):/.exec(url);
+  return match === null ? undefined : (match[1] ?? "").toLowerCase();
+};
+
+/** Returns true if every URL in the value has one of the schemes or no scheme. */
+export const hasSchemeOf = (value: string, list: boolean, schemes: ReadonlySet<string>): boolean =>
+  urlParts(value, list).every((url) => {
+    const scheme = schemeOf(url);
+    return scheme === undefined || schemes.has(scheme);
+  });

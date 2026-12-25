@@ -54,6 +54,7 @@ export {
   type RenderOptions,
 } from "./render.ts";
 export { scan, type ScanContext, type ScanState } from "./scan.ts";
+export { DEFAULT_SECURITY, type OptionalRule, type SecurityRules } from "./security.ts";
 export type { JsonSchema } from "./schema.ts";
 export type { SharedSources } from "./shared.ts";
 

@@ -1,3 +1,4 @@
+import { resolveSecurity, type SecurityRules } from "./security.ts";
 import type { Attr, Expr, Node } from "./ast.ts";
 import { BUILTIN_FILTERS, filterKey, toFilterDefinition, type PlatformFilter } from "./filters.ts";
 import { coalesceOperands } from "./expr.ts";
@@ -9,7 +10,7 @@ import {
   resolveFormat,
   type OutputFormat,
 } from "./formats.ts";
-import { BOOLEAN_ATTRIBUTES, isComponentTag } from "./html.ts";
+import { BOOLEAN_ATTRIBUTES, isComponentTag, RAW_TEXT_ELEMENTS } from "./html.ts";
 import { letSchema, type LetHooks } from "./let-schema.ts";
 import { defaultProps } from "./props.ts";
 import { isSlotOutput, SLOT } from "./slot.ts";
@@ -112,6 +113,8 @@ export type CompileOptions = {
   readonly format?: string;
   /** Formats the platform registers, in addition to the built-in ones. */
   readonly formats?: Readonly<Record<string, OutputFormat>>;
+  /** The rules of the HTML format the template was checked with. `false` turns them off. */
+  readonly security?: SecurityRules | false;
 };
 
 /**
@@ -124,6 +127,9 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
   const format = resolveFormat(formatName, options.formats);
   if (format === undefined) throw new UnknownFormatError(formatName);
   const isHtml = format === BUILTIN_FORMATS.html;
+  const security = resolveSecurity(options.security);
+  /** Greater than 0 inside an element whose text is output as written. */
+  let rawText = 0;
   const voidElements = new Set(format.base === "tree" ? format.voidElements : []);
   const escapeStatic = (value: string, attr: boolean): string =>
     format.base !== "tree" ? value : attr ? format.escapeAttr(value) : format.escapeText(value);
@@ -378,15 +384,15 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     out.push(op);
   };
 
-  /** URL and CSS checks apply to HTML attributes only. */
+  /** URL and CSS checks apply to HTML attributes only, and only where the rules ask for them. */
   const escapeFor = (name: string): Escape =>
     !isHtml
       ? Escape.attr
-      : URL_LIST_ATTRIBUTES.has(name)
+      : security.schemes !== undefined && URL_LIST_ATTRIBUTES.has(name)
         ? Escape.urlList
-        : URL_ATTRIBUTES.has(name)
+        : security.schemes !== undefined && URL_ATTRIBUTES.has(name)
           ? Escape.url
-          : CSS_URL_ATTRIBUTES.has(name)
+          : !security.externalResources && CSS_URL_ATTRIBUTES.has(name)
             ? Escape.css
             : Escape.attr;
 
@@ -524,7 +530,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         else if (format.base === "table") {
           pushOp(out, { k: "cell", e: { k: "lit", value: node.value } }, 0);
         } else if (format.base === "text") pushText(out, format.value(node.value));
-        else pushText(out, escapeStatic(node.value, false));
+        else pushText(out, rawText > 0 ? node.value : escapeStatic(node.value, false));
         return;
       case "struct":
         if ((node.type === "object" || node.type === "array") && letDepth > 0) {
@@ -657,11 +663,15 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
           compileList(node.children, env, facts, out);
           return;
         }
-        pushText(out, `<${tag}`);
+        // An `html` element is a whole document, which starts with the doctype.
+        pushText(out, isHtml && tag === "html" ? "<!DOCTYPE html><html" : `<${tag}`);
         compileAttrs(node.attrs, env, facts, out);
         pushText(out, ">");
         if (voidElements.has(tag)) return;
+        const raw = isHtml && RAW_TEXT_ELEMENTS.has(tag);
+        if (raw) rawText++;
         compileList(node.children, env, facts, out);
+        if (raw) rawText--;
         pushText(out, `</${tag}>`);
     }
   };
@@ -826,5 +836,6 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     components,
     slots,
     maxOps: countMax(ops, new Map()),
+    ...(isHtml && security.customSchemes !== undefined ? { schemes: security.customSchemes } : {}),
   };
 };

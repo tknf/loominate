@@ -2,7 +2,8 @@ import type { Node } from "./ast.ts";
 import { check, type CheckOptions } from "./check.ts";
 import { BUILTIN_FILTERS } from "./filters.ts";
 import { baseOf, resolveFormat, BUILTIN_FORMATS } from "./formats.ts";
-import { FORBIDDEN_ELEMENTS, KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
+import { KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
+import { resolveSecurity } from "./security.ts";
 import { parse } from "./parse.ts";
 import { scan } from "./scan.ts";
 import { describe, isHtml, isUri, type JsonSchema } from "./schema.ts";
@@ -202,9 +203,10 @@ export const completeTemplate = (
 
   const format = resolveFormat(options.format ?? "html", options.formats);
   if (format === undefined) return [];
+  const security = resolveSecurity(options.security);
   const elements =
     format === BUILTIN_FORMATS.html
-      ? [...KNOWN_ELEMENTS].filter((name) => !FORBIDDEN_ELEMENTS.has(name))
+      ? [...KNOWN_ELEMENTS].filter((name) => !security.forbidsElement(name))
       : format.base === "tree"
         ? (format.elements ?? [])
         : [];
