@@ -458,3 +458,29 @@ describe("relative URLs written in a template", () => {
     ]);
   });
 });
+
+describe("where to write what a template cannot", () => {
+  test.each([
+    ['style { "p \\{ color: red }" }', "put the CSS in a separate file"],
+    ['script { "go()" }', "put the JavaScript in a separate file"],
+    ['link(rel="stylesheet" href="/a.css")', "to load a stylesheet"],
+    ['meta(charset="utf-8")', "the platform writes it"],
+    ['form(action="/x") { }', "a form sends data to the platform"],
+    ['iframe(src="/x")', "it loads another document or program"],
+  ])("%s", (source, hint) => {
+    expect(codesOf(source)).toEqual(["security/forbidden-element"]);
+    expect(messageOf(source)).toContain(hint);
+  });
+
+  test.each([
+    ['p(style="color: red") { }', "give the element a class"],
+    ['button(onclick="go()") { }', "a `data-` attribute"],
+  ])("%s", (source, hint) => {
+    expect(codesOf(source)).toEqual(["security/forbidden-attribute"]);
+    expect(messageOf(source)).toContain(hint);
+  });
+
+  test("a class and a data attribute, which the messages name, are accepted", () => {
+    expect(codesOf('button.buy(data-action="open") { "Buy" }')).toEqual([]);
+  });
+});

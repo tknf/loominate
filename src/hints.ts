@@ -3,6 +3,8 @@
  * parser and the checker add these to their messages so an error names the fix.
  */
 
+import { ownValue } from "./own.ts";
+
 const LOOP = "loops are written as `each item in list { }`";
 const ELSE_IF = "write `else if cond { }`";
 const END = "blocks end with `}`; there is no `end` keyword";
@@ -59,6 +61,29 @@ const EMBED = 'embed values in a string, like `"{a}{b}"`';
 const COLLECT = `sorting, summing, and grouping are done by the platform; ${PLATFORM_VALUE}`;
 const CALCULATE = `calculations are done by the platform; ${PLATFORM_VALUE}`;
 const REGISTER = `the platform can register a filter for this, or ${PLATFORM_VALUE}`;
+
+const STYLE = "put the CSS in a separate file and give the element a class";
+const SCRIPT =
+  "put the JavaScript in a separate file and mark the element with a class or a `data-` attribute";
+const BY_PLATFORM = "the platform writes it, in a platform component where it provides one";
+
+/** Elements a template cannot write, with where the same thing is written instead. */
+const FORBIDDEN_ELEMENT_HINTS: Readonly<Record<string, string>> = {
+  style: STYLE,
+  script: SCRIPT,
+  link: `to load a stylesheet or another resource, ${BY_PLATFORM}`,
+  meta: BY_PLATFORM,
+  base: BY_PLATFORM,
+  form: `a form sends data to the platform, so ${BY_PLATFORM}`,
+};
+
+/** Where to write what a forbidden element does. */
+export const forbiddenElementHint = (tag: string): string =>
+  ownValue(FORBIDDEN_ELEMENT_HINTS, tag) ?? `it loads another document or program; ${BY_PLATFORM}`;
+
+/** Where to write what a forbidden attribute does: `style`, or an event handler such as `onclick`. */
+export const forbiddenAttributeHint = (name: string): string | undefined =>
+  name === "style" ? STYLE : name.startsWith("on") ? SCRIPT : undefined;
 
 /** Filters of other template languages, with the way to get the same result here. */
 export const FOREIGN_FILTERS: Readonly<Record<string, string>> = {

@@ -1,7 +1,12 @@
 import type { Attr, Diagnostic, Expr, Loc, Node } from "./ast.ts";
 import { letSchema, type LetHooks } from "./let-schema.ts";
 import { placeholdersOf } from "./message.ts";
-import { FOREIGN_FILTERS, FOREIGN_WORDS } from "./hints.ts";
+import {
+  FOREIGN_FILTERS,
+  FOREIGN_WORDS,
+  forbiddenAttributeHint,
+  forbiddenElementHint,
+} from "./hints.ts";
 import { FORBIDDEN_ELEMENTS, KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
 import { BUILTIN_FILTERS, filterKey, toFilterDefinition, type PlatformFilter } from "./filters.ts";
 import { coalesceOperands } from "./expr.ts";
@@ -1196,7 +1201,11 @@ export const checkAndCompile = (
       report("structure/void-children", `<${node.tag}> cannot have children`, node.loc);
     }
     if (FORBIDDEN_ELEMENTS.has(tag)) {
-      report("security/forbidden-element", `<${node.tag}> is not allowed`, node.loc);
+      report(
+        "security/forbidden-element",
+        `<${node.tag}> is not allowed; ${forbiddenElementHint(tag)}`,
+        node.loc,
+      );
     } else if (!tag.includes("-") && !KNOWN_ELEMENTS.has(tag)) {
       // A name with a hyphen is a custom element; any other unknown name is a typo.
       const closest = closestName(tag, [...KNOWN_ELEMENTS]);
@@ -1224,7 +1233,12 @@ export const checkAndCompile = (
         continue;
       }
       if (isForbiddenAttribute(name)) {
-        report("security/forbidden-attribute", `${attr.name} attribute is not allowed`, attr.loc);
+        const hint = forbiddenAttributeHint(name);
+        report(
+          "security/forbidden-attribute",
+          `${attr.name} attribute is not allowed${hint === undefined ? "" : `; ${hint}`}`,
+          attr.loc,
+        );
         continue;
       }
       if (name === "attributename" && !isSafeAnimationTarget(attr)) {
