@@ -17,6 +17,12 @@ export type CExpr =
       readonly input: CExpr;
       readonly args: readonly Literal[];
     }
+  /** The message for `key` with each `{name}` replaced by the value of that name. */
+  | {
+      readonly k: "msg";
+      readonly key: CExpr;
+      readonly values: readonly { readonly name: string; readonly e: CExpr }[];
+    }
   /** `loop` property for the loop whose item is stored in `slot`. */
   | { readonly k: "lp"; readonly slot: number; readonly p: LoopProperty }
   | { readonly k: "range"; readonly from: number; readonly to: number }
@@ -126,7 +132,7 @@ export type ComponentProgram = {
  * Version of the IR. It changes whenever a stored program of an older engine would not render
  * correctly, so the engine can reject the program instead of producing wrong output.
  */
-export const IR_VERSION = 1;
+export const IR_VERSION = 2;
 
 /** Error thrown when a program was compiled for another IR version. Compile the template again. */
 export class IrVersionError extends Error {

@@ -19,6 +19,8 @@ export type Config = {
   readonly common?: readonly string[];
   readonly platformComponents?: Readonly<Record<string, PlatformComponent>>;
   readonly messageKeys?: readonly string[];
+  /** A JSON file of messages by key, in any one language. */
+  readonly messages?: string;
   readonly views: readonly ViewConfig[];
 };
 
@@ -41,6 +43,12 @@ const isStringArray = (value: unknown): value is string[] =>
 const optionalStrings = (value: unknown, name: string): readonly string[] | undefined => {
   if (value === undefined) return undefined;
   if (!isStringArray(value)) throw new Error(`${name} must be an array of strings`);
+  return value;
+};
+
+const optionalString = (value: unknown, name: string): string | undefined => {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw new Error(`${name} must be a string`);
   return value;
 };
 
@@ -87,6 +95,7 @@ export const parseConfig = (value: unknown): Config => {
     common: optionalStrings(value["common"], "common"),
     platformComponents: parsePlatformComponents(value["platformComponents"]),
     messageKeys: optionalStrings(value["messageKeys"], "messageKeys"),
+    messages: optionalString(value["messages"], "messages"),
     views: views.map(parseView),
   };
 };
@@ -108,6 +117,19 @@ export const readSchema = async (path: string): Promise<JsonSchema> => {
   return schema;
 };
 
+/** Reads a JSON file of messages: an object whose values are all strings. */
+export const readMessages = async (path: string): Promise<Readonly<Record<string, string>>> => {
+  const messages = await readJson(path);
+  if (!isRecord(messages)) throw new Error(`${path} must contain an object of messages`);
+  // `Object.fromEntries` defines own properties, so a key such as `__proto__` stays a key.
+  return Object.fromEntries(
+    Object.entries(messages).map(([key, message]) => {
+      if (typeof message !== "string") throw new Error(`${path}: message ${key} must be a string`);
+      return [key, message];
+    }),
+  );
+};
+
 /** Reads shared files into sources named by their absolute paths. `undefined` when there are none. */
 export const readShared = async (
   paths: readonly string[],
@@ -121,6 +143,8 @@ export const readShared = async (
 export const loadConfig = async (path: string): Promise<readonly ResolvedView[]> => {
   const config = parseConfig(await readJson(path));
   const base = dirname(path);
+  const messages =
+    config.messages === undefined ? undefined : await readMessages(resolve(base, config.messages));
   return Promise.all(
     config.views.map(async (view) => {
       const sharedPaths = (view.shared ?? []).map((file) => resolve(base, file));
@@ -134,6 +158,7 @@ export const loadConfig = async (path: string): Promise<readonly ResolvedView[]>
           platformComponents: config.platformComponents ?? {},
           requiredComponents: view.requiredComponents ?? [],
           messageKeys: config.messageKeys,
+          messages,
           format: view.format,
           shared: await readShared(sharedPaths),
         },

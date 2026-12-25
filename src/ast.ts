@@ -4,6 +4,9 @@
  */
 export type Loc = { readonly line: number; readonly column: number; readonly file?: string };
 
+/** A value passed to a filter by name, such as `count=cart.count`. */
+export type NamedValue = { readonly name: string; readonly value: Expr; readonly loc: Loc };
+
 export type Expr =
   | { readonly kind: "path"; readonly segments: readonly string[]; readonly loc: Loc }
   | {
@@ -20,11 +23,15 @@ export type Expr =
       readonly loc: Loc;
     }
   | {
-      /** `input | name(arg, ...)`. Arguments must be literals. */
+      /**
+       * `input | name(arg, ...)`. Arguments must be literals. `named` holds the values written as
+       * `name=value`, which only `t` takes; the field is absent when there are none.
+       */
       readonly kind: "filter";
       readonly input: Expr;
       readonly name: string;
       readonly args: readonly Literal[];
+      readonly named?: readonly NamedValue[];
       readonly loc: Loc;
     }
   | {

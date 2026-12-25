@@ -153,7 +153,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
       return binding === undefined ? undefined : [binding.id, ...rest].join(".");
     }
     if (expr.kind === "filter") {
-      const input = keyOf(expr.input, env);
+      const input = expr.named === undefined ? keyOf(expr.input, env) : undefined;
       return input === undefined
         ? undefined
         : `${input}|${expr.name}(${JSON.stringify(expr.args)})`;
@@ -230,9 +230,21 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
           filter !== undefined && input.schema !== undefined
             ? filter.check(describe(input.schema), expr.args)
             : undefined;
+        const schema = result?.ok === true ? result.schema : undefined;
+        if (expr.name === "t" && expr.named !== undefined) {
+          const values = expr.named.map(({ name, value }) => ({
+            name,
+            ...compileExpr(value, env, facts),
+          }));
+          return {
+            e: { k: "msg", key: input.e, values: values.map(({ name, e }) => ({ name, e })) },
+            schema,
+            cost: values.reduce((sum, value) => sum + value.cost, input.cost + 1),
+          };
+        }
         return {
           e: { k: "f", name: expr.name, input: input.e, args: expr.args },
-          schema: result?.ok === true ? result.schema : undefined,
+          schema,
           cost: input.cost + 1 + (filter?.perItem === true ? maxItemsOf(input.schema) : 0),
         };
       }

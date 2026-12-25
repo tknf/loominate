@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
-import { parseConfig } from "../cli/config.ts";
+import { loadConfig, parseConfig } from "../cli/config.ts";
 import {
   createMessageReader,
   offsetAt,
@@ -208,6 +208,32 @@ describe("configuration", () => {
     });
     expect(config.views[0]?.format).toBe("json");
     expect(config.platformComponents).toEqual({ Widget: { props: ["id"] } });
+  });
+
+  test("reads the messages file the configuration names", async () => {
+    const sub = join(dir, "with-messages");
+    await mkdir(sub);
+    await writeFile(join(sub, "schema.json"), JSON.stringify(SCHEMA));
+    await writeFile(join(sub, "messages.json"), JSON.stringify({ hello: "Hello, {name}!" }));
+    await writeFile(
+      join(sub, "loominate.config.json"),
+      JSON.stringify({ messages: "messages.json", views: [{ files: [], schema: "schema.json" }] }),
+    );
+    const [view] = await loadConfig(join(sub, "loominate.config.json"));
+    expect(view?.options.messages).toEqual({ hello: "Hello, {name}!" });
+  });
+
+  test("rejects a messages file with a value that is not a string", async () => {
+    const sub = join(dir, "bad-messages");
+    await mkdir(sub);
+    await writeFile(join(sub, "schema.json"), JSON.stringify(SCHEMA));
+    await writeFile(join(sub, "messages.json"), JSON.stringify({ hello: 1 }));
+    await writeFile(
+      join(sub, "loominate.config.json"),
+      JSON.stringify({ messages: "messages.json", views: [{ files: [], schema: "schema.json" }] }),
+    );
+    await expect(loadConfig(join(sub, "loominate.config.json"))).rejects.toThrow("message hello");
+    expect(() => parseConfig({ messages: 1, views: [] })).toThrow("messages must be a string");
   });
 });
 

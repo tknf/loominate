@@ -1,5 +1,6 @@
 import type { Attr, Diagnostic, Expr, Loc, Node } from "./ast.ts";
 import { letSchema, type LetHooks } from "./let-schema.ts";
+import { placeholdersOf } from "./message.ts";
 import { FOREIGN_FILTERS, FOREIGN_WORDS } from "./hints.ts";
 import { FORBIDDEN_ELEMENTS, KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
 import { BUILTIN_FILTERS, toFilterDefinition, type PlatformFilter } from "./filters.ts";
@@ -62,6 +63,11 @@ export type CheckOptions = {
   readonly filters?: Readonly<Record<string, PlatformFilter>>;
   /** Message keys. When provided, keys passed to the `t` filter are validated against this list. */
   readonly messageKeys?: readonly string[];
+  /**
+   * Messages by key, in any one language. When provided, their keys are known to `t` as well, and
+   * the values passed to `t` are validated against the `{name}` placeholders of the message.
+   */
+  readonly messages?: Readonly<Record<string, string>>;
   /** Limits enforced during checking. Omitted limits fall back to defaults. */
   readonly limits?: Partial<Pick<Limits, "ops" | "depth" | "nodes">>;
   /** The name of the output format. Defaults to `"html"`. */
@@ -351,7 +357,7 @@ export const checkAndCompile = (
       return binding === undefined ? undefined : [binding.id, ...rest].join(".");
     }
     if (expr.kind === "filter") {
-      const input = exprKey(expr.input, scope);
+      const input = expr.named === undefined ? exprKey(expr.input, scope) : undefined;
       return input === undefined
         ? undefined
         : `${input}|${expr.name}(${JSON.stringify(expr.args)})`;
@@ -543,23 +549,13 @@ export const checkAndCompile = (
           );
         }
         if (expr.name === "t") {
-          if (expr.input.kind !== "literal") {
-            report(
-              "filter/argument",
-              "`t` can only be applied to a string literal message key",
-              expr.loc,
-            );
-          } else if (
-            options.messageKeys !== undefined &&
-            !options.messageKeys.includes(String(expr.input.value))
-          ) {
-            const hint = closestName(String(expr.input.value), options.messageKeys);
-            report(
-              "filter/unknown-message",
-              `unknown message key \`${String(expr.input.value)}\`${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
-              expr.loc,
-            );
-          }
+          checkMessage(expr, scope, guards);
+        } else if (expr.named !== undefined) {
+          report(
+            "filter/argument",
+            `\`${expr.name}\` does not take values by name; only \`t\` does, like \`"key" | t(name=value)\``,
+            expr.loc,
+          );
         }
         const result = filter.check(input, expr.args);
         if (!result.ok) {
@@ -770,6 +766,89 @@ export const checkAndCompile = (
     );
     const merged = other === undefined ? undefined : mergeSchemas(first.schema, other.schema);
     return extendDescribed(merged === undefined ? first : describe(merged), { nullable, key: "" });
+  };
+
+  /** Placeholder names of each message that `t` has looked up. */
+  const placeholders = new Map<string, readonly string[]>();
+
+  /**
+   * Checks a use of `t`: the key is a known message, every value passed by name is a string or a
+   * number that is not null and not HTML, and the values match the placeholders of the message.
+   */
+  const checkMessage = (
+    expr: Extract<Expr, { kind: "filter" }>,
+    scope: Scope,
+    guards: Guards,
+  ): void => {
+    const passed = new Set<string>();
+    for (const { name, value, loc } of expr.named ?? []) {
+      if (passed.has(name)) {
+        report("filter/argument", `the value \`${name}\` is passed to \`t\` twice`, loc);
+      }
+      passed.add(name);
+      const resolved = resolve(value, scope, guards, "prop");
+      if (resolved === undefined || resolved.kind === "unknown") continue;
+      if (isUnreached(resolved, resolved.key, guards)) continue;
+      const label = resolved.key === "" ? "this value" : `\`${resolved.key}\``;
+      if (resolved.kind !== "string" && resolved.kind !== "number") {
+        report(
+          "filter/type",
+          `\`t\`: ${label} is ${resolved.kind}; a message takes only strings and numbers`,
+          loc,
+        );
+      } else if (resolved.nullable && !guards.has(resolved.key)) {
+        report(
+          "type/nullable",
+          `${label} may be null; give a fallback, like \`${name}=${resolved.key === "" ? "value" : resolved.key} ?? "..."\``,
+          loc,
+        );
+      } else if (isHtml(resolved.schema)) {
+        report("filter/type", `\`t\`: ${label} is HTML and cannot be put in a message`, loc);
+      }
+    }
+    if (expr.input.kind !== "literal") {
+      report(
+        "filter/argument",
+        "`t` can only be applied to a string literal message key",
+        expr.loc,
+      );
+      return;
+    }
+    const key = String(expr.input.value);
+    const message = ownValue(options.messages, key);
+    if (message === undefined) {
+      const listed = options.messageKeys?.includes(key) === true;
+      if (listed || (options.messageKeys === undefined && options.messages === undefined)) return;
+      const hint = closestName(key, [
+        ...(options.messageKeys ?? []),
+        ...Object.keys(options.messages ?? {}),
+      ]);
+      report(
+        "filter/unknown-message",
+        `unknown message key \`${key}\`${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
+        expr.loc,
+      );
+      return;
+    }
+    const names = placeholders.get(key) ?? placeholdersOf(message);
+    placeholders.set(key, names);
+    for (const { name, loc } of expr.named ?? []) {
+      if (names.includes(name)) continue;
+      const hint = closestName(name, names);
+      report(
+        "filter/unknown-placeholder",
+        `the message \`${key}\` has no \`{${name}}\`${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
+        loc,
+      );
+    }
+    for (const name of names) {
+      if (passed.has(name)) continue;
+      report(
+        "filter/missing-placeholder",
+        `the message \`${key}\` needs a value for \`{${name}}\`; write \`"${key}" | t(${name}=...)\``,
+        expr.loc,
+      );
+    }
   };
 
   /**
@@ -1608,7 +1687,10 @@ const exprSize = (expr: Expr): number => {
     case "binary":
       return 1 + exprSize(expr.left) + exprSize(expr.right);
     case "filter":
-      return 1 + exprSize(expr.input);
+      return (expr.named ?? []).reduce(
+        (sum, { value }) => sum + exprSize(value),
+        1 + exprSize(expr.input),
+      );
     case "concat":
       return expr.parts.reduce((sum, part) => sum + exprSize(part), 1);
     case "cond":

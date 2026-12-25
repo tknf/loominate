@@ -118,25 +118,28 @@ export const parseElementHead = (
           recover();
           break;
         }
-        const written = source.slice(p + 2, string.end - 2).trim();
-        p = string.end;
-        const text = plainText(string.parts);
-        const [only] = string.parts;
-        if (string.parts.length === 1 && only !== undefined && typeof only !== "string") {
-          // A value alone needs no quotes; quotes are for text around embedded values.
-          diagnostics.push({
-            code: "syntax/quoted-expression",
-            message: `write \`${name}=${written}\` without quotes and braces; quotes are for text with embedded values, like \`${name}="item-{id}"\``,
-            loc,
-          });
+        // A string followed by a filter, like `title="nav.home" | t`, is an expression.
+        if (!/^[ \t]*\|(?!\|)/.test(source.slice(string.end, string.end + 64))) {
+          const written = source.slice(p + 2, string.end - 2).trim();
+          p = string.end;
+          const text = plainText(string.parts);
+          const [only] = string.parts;
+          if (string.parts.length === 1 && only !== undefined && typeof only !== "string") {
+            // A value alone needs no quotes; quotes are for text around embedded values.
+            diagnostics.push({
+              code: "syntax/quoted-expression",
+              message: `write \`${name}=${written}\` without quotes and braces; quotes are for text with embedded values, like \`${name}="item-{id}"\``,
+              loc,
+            });
+          }
+          const value: AttrValue =
+            text === undefined
+              ? { kind: "expr", expr: stringExpr(string.parts, loc) }
+              : { kind: "static", value: text };
+          if (add(name, value, loc)) continue;
+          recover();
+          break;
         }
-        const value: AttrValue =
-          text === undefined
-            ? { kind: "expr", expr: stringExpr(string.parts, loc) }
-            : { kind: "static", value: text };
-        if (add(name, value, loc)) continue;
-        recover();
-        break;
       }
       const result = parseExpr(source, p, locate);
       if (!result.ok) {

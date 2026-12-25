@@ -314,7 +314,7 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
       input.kind !== "string"
         ? fail("can only be applied to a message key string")
         : args.length > 0
-          ? fail("takes no arguments")
+          ? fail("takes values by name only, like `t(count=cart.count)`")
           : ok(STRING),
     run: (input, _, context) =>
       typeof input === "string" && Object.hasOwn(context.messages, input)

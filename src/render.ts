@@ -16,6 +16,7 @@ import {
   type ValueRef,
 } from "./ir.ts";
 import { DEFAULT_LIMITS, RenderLimitError } from "./limits.ts";
+import { fillMessage } from "./message.ts";
 import { ownValue } from "./own.ts";
 import { isSafeCssValue, isSafeUrl } from "./url.ts";
 
@@ -204,6 +205,17 @@ class Renderer {
           throw new RenderLimitError("output", this.maxOutput);
         }
         return result;
+      }
+      case "msg": {
+        const key = this.evaluate(e.key);
+        this.tick(1);
+        const values = new Map<string, string>();
+        for (const { name, e: value } of e.values) {
+          const v = this.evaluate(value);
+          values.set(name, typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+        }
+        const message = typeof key === "string" ? ownValue(this.context.messages, key) : undefined;
+        return message === undefined ? key : fillMessage(message, values, this.maxOutput);
       }
       case "bin":
         switch (e.op) {

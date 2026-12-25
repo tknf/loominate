@@ -1,5 +1,5 @@
 import { PARSE_LIMITS } from "./limits.ts";
-import type { Diagnostic, Expr, Literal, Loc } from "./ast.ts";
+import type { Diagnostic, Expr, Literal, Loc, NamedValue } from "./ast.ts";
 import { ARITHMETIC, PLUS } from "./hints.ts";
 import { isEscaped, readString, skipSpace } from "./source.ts";
 
@@ -179,10 +179,27 @@ export const parseExpr = (
     return value;
   };
 
+  /** Peek `name=` of a named filter value. Returns the offset after `=`, or `undefined` if none. */
+  const peekName = (): { word: string; next: number } | undefined => {
+    const word = peekWord();
+    if (word === undefined) return undefined;
+    const p = skip(word.next);
+    return source[p] === "=" && source[p + 1] !== "="
+      ? { word: word.word, next: p + 1 }
+      : undefined;
+  };
+
   /** Parse a literal filter argument. */
-  const parseLiteral = (): Literal => {
+  const parseLiteral = (filter: string): Literal => {
     const expr = parsePrimary();
-    if (expr.kind !== "literal") throw new ExprError(pos, "filter arguments must be literals");
+    if (expr.kind !== "literal") {
+      throw new ExprError(
+        pos,
+        filter === "t"
+          ? "pass a value to `t` by name, like `t(count=cart.count)`"
+          : "filter arguments must be literals",
+      );
+    }
     return expr.value;
   };
 
@@ -280,11 +297,21 @@ export const parseExpr = (
       const loc = locate(pos);
       pos = word.next;
       const args: Literal[] = [];
+      const named: NamedValue[] = [];
       if (source[pos] === "(") {
         pos++;
+        parens++;
         if (peekSymbol(")") === undefined) {
           for (;;) {
-            args.push(parseLiteral());
+            const name = peekName();
+            if (name === undefined) {
+              args.push(parseLiteral(word.word));
+            } else {
+              const nameLoc = locate(skip(pos));
+              pos = name.next;
+              named.push({ name: name.word, value: parseExpression(), loc: nameLoc });
+              rejectOperator();
+            }
             const comma = peekSymbol(",");
             if (comma === undefined) break;
             pos = comma;
@@ -292,9 +319,13 @@ export const parseExpr = (
         }
         const close = peekSymbol(")");
         if (close === undefined) throw new ExprError(pos, "missing `)`");
+        parens--;
         pos = close;
       }
-      input = { kind: "filter", input, name: word.word, args, loc };
+      input =
+        named.length === 0
+          ? { kind: "filter", input, name: word.word, args, loc }
+          : { kind: "filter", input, name: word.word, args, named, loc };
     }
   };
 
