@@ -33,6 +33,7 @@ const PLACEHOLDER = "loominate_completion_";
 /** The arguments a built-in filter is written with. */
 const FILTER_ARGUMENTS: Readonly<Record<string, string>> = {
   truncate: "(length)",
+  nth: "(position)",
   take: "(count)",
   skip: "(count)",
   where: "(field, value)",

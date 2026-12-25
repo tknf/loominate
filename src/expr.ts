@@ -48,6 +48,24 @@ export type StringResult =
       readonly fix?: Fix;
     };
 
+export const SINGLE_QUOTES = 'strings are written with double quotes, like `"text"`';
+
+/**
+ * Reads a string in single quotes at `start`, as other languages write it. Returns the offset of
+ * its closing quote and, when the text means the same in double quotes, the correction.
+ */
+export const singleQuotedAt = (
+  source: string,
+  start: number,
+): { readonly end: number; readonly fix?: Fix } | undefined => {
+  const match = /^'([^'\n]*)'/.exec(source.slice(start, start + 4096));
+  if (match === null) return undefined;
+  const end = start + match[0].length - 1;
+  const text = match[1] ?? "";
+  // A double quote, a backslash, or a brace would be read differently in double quotes.
+  return /["\\{]/.test(text) ? { end } : { end, fix: { start, end: end + 1, text: `"${text}"` } };
+};
+
 const EMBED_HINT = "`{value}` embeds a value in a string; write `\\{` for a literal `{`";
 
 /**
@@ -220,6 +238,42 @@ export const parseExpr = (
     return expr.value;
   };
 
+  /**
+   * `list[0]` of other languages. A whole number counted from 0 becomes `nth` counted from 1; the
+   * correction is certain when nothing is read from the item, as in `list[0].name`.
+   */
+  const indexError = (list: string): ExprError => {
+    const index = /^\[\s*(\d{1,9})\s*\]/.exec(source.slice(pos, pos + 16));
+    const position = index === null ? undefined : Number(index[1]) + 1;
+    // Parsing goes on after the brackets and the names read from the item.
+    const rest = /^\[[^\]\n]*\]?[A-Za-z0-9_.[\]]*/.exec(source.slice(pos, pos + 256));
+    const end = pos + (rest === null ? 1 : rest[0].length) - 1;
+    if (index === null || position === undefined) {
+      return new ExprError(
+        pos,
+        `write \`${list} | nth(1)\` for the first item, \`| nth(2)\` for the second; \`[ ]\` is not used, and the position is a number written in the template`,
+        undefined,
+        end,
+      );
+    }
+    const after = source[pos + index[0].length];
+    if (after === "." || after === "[") {
+      return new ExprError(
+        pos,
+        `name the item first with \`let item = ${list} | nth(${position})\`, then read \`item\` inside \`if item { }\`; \`[ ]\` is not used`,
+        undefined,
+        end,
+      );
+    }
+    return new ExprError(
+      pos,
+      `write \`${list} | nth(${position})\` instead of \`${list}${index[0]}\`; positions count from 1`,
+      undefined,
+      end,
+      { start: pos, end: pos + index[0].length, text: ` | nth(${position})` },
+    );
+  };
+
   const parsePrimary = (): Expr => {
     count();
     skipSpaces();
@@ -254,6 +308,10 @@ export const parseExpr = (
     }
     if (c === "-" || (c !== undefined && /[0-9]/.test(c))) {
       return { kind: "literal", value: parseNumber(), loc };
+    }
+    if (c === "'") {
+      const quoted = singleQuotedAt(source, begin);
+      throw new ExprError(begin, SINGLE_QUOTES, undefined, quoted?.end ?? begin, quoted?.fix);
     }
     if (c === "!") {
       throw new ExprError(begin, "write `not value` instead of `!value`", undefined, begin, {
@@ -293,6 +351,7 @@ export const parseExpr = (
       }
       break;
     }
+    if (source[pos] === "[") throw indexError(segments.join("."));
     const first = segments[0];
     if (segments.length === 1 && first !== undefined && KEYWORDS.has(first)) {
       if (first === "true") return { kind: "literal", value: true, loc };

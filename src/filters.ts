@@ -58,6 +58,13 @@ const argsAre = (args: readonly Literal[], kinds: readonly ArgKind[]): boolean =
   args.length === kinds.length &&
   args.every((a, i) => (kinds[i] === "value" ? a !== null : typeof a === kinds[i]));
 
+/**
+ * The key of a filter result for null checks, written as in a template (`works | nth(2)`), so a
+ * message can show it. The checker and the compiler build the same key.
+ */
+export const filterKey = (input: string, name: string, args: readonly Literal[]): string =>
+  `${input} | ${name}${args.length === 0 ? "" : `(${args.map((arg) => JSON.stringify(arg)).join(", ")})`}`;
+
 const isNonNegativeInteger = (value: Literal | undefined): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
 
@@ -205,6 +212,24 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
           ? fail("takes no arguments")
           : ok(input.schema.items, true),
     run: (input) => (Array.isArray(input) ? (input[input.length - 1] ?? null) : null),
+    perItem: false,
+  },
+  nth: {
+    check: (input, args) => {
+      if (input.kind !== "array" || input.schema.items === undefined) {
+        return fail("can only be applied to a list");
+      }
+      const [position] = args;
+      return args.length === 1 && isNonNegativeInteger(position) && position >= 1
+        ? ok(input.schema.items, true)
+        : fail("takes the position of the item as a whole number from 1, like `nth(3)`");
+    },
+    run: (input, args) => {
+      const [position] = args;
+      return Array.isArray(input) && typeof position === "number"
+        ? (input[position - 1] ?? null)
+        : null;
+    },
     perItem: false,
   },
   take: listFilter(

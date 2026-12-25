@@ -1,5 +1,5 @@
 import type { Attr, Expr, Node } from "./ast.ts";
-import { BUILTIN_FILTERS, toFilterDefinition, type PlatformFilter } from "./filters.ts";
+import { BUILTIN_FILTERS, filterKey, toFilterDefinition, type PlatformFilter } from "./filters.ts";
 import { coalesceOperands } from "./expr.ts";
 import { guardsOf, narrowVariants } from "./guards.ts";
 import {
@@ -154,9 +154,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     }
     if (expr.kind === "filter") {
       const input = expr.named === undefined ? keyOf(expr.input, env) : undefined;
-      return input === undefined
-        ? undefined
-        : `${input}|${expr.name}(${JSON.stringify(expr.args)})`;
+      return input === undefined ? undefined : filterKey(input, expr.name, expr.args);
     }
     return undefined;
   };

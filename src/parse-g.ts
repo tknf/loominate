@@ -9,7 +9,15 @@ import type {
   ParseResult,
   StructType,
 } from "./ast.ts";
-import { parseExpr, parseString, plainText, stringExpr, type StringParts } from "./expr.ts";
+import {
+  parseExpr,
+  parseString,
+  plainText,
+  SINGLE_QUOTES,
+  singleQuotedAt,
+  stringExpr,
+  type StringParts,
+} from "./expr.ts";
 import { parseElementHead } from "./parse-inline.ts";
 import { FOREIGN_REPLACEMENTS, FOREIGN_WORDS } from "./hints.ts";
 import { PARSE_LIMITS } from "./limits.ts";
@@ -139,6 +147,14 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
         message:
           "blocks are written as `if cond { }` and `each item in list { }`; `{% %}` is not used",
         end: afterOnLine("%}", pos, pos + 2),
+      };
+    }
+    if (source[pos] === "'") {
+      const quoted = singleQuotedAt(source, pos);
+      return {
+        message: SINGLE_QUOTES,
+        end: (quoted?.end ?? pos) + 1,
+        ...(quoted?.fix === undefined ? {} : { fix: quoted.fix }),
       };
     }
     if (source[pos] === "$") {
@@ -296,6 +312,15 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
     if (type === "object" || type === "array") {
       pos += type.length;
       return { kind: "struct", type, children: parseBraced(type, depth), loc };
+    }
+    if (source[pos] === "{" && !source.startsWith("{{", pos)) {
+      // Braces alone, as in JSON. Read them as the object they stand for.
+      report("syntax/entry", "an object is written as `object { }`", pos, {
+        start: pos,
+        end: pos,
+        text: "object ",
+      });
+      return { kind: "struct", type: "object", children: parseBraced("object", depth), loc };
     }
     report(
       "syntax/entry",
@@ -489,6 +514,16 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
         }
         const head = parseElementHead(source, pos, locate, diagnostics);
         if (head === undefined) {
+          if (source[pos] === "{") {
+            // A block without a name. Read it so its braces do not look unmatched.
+            report(
+              "syntax/item",
+              'a `{ }` block needs a name before it, like `div { }`; outside a block, output a value with `=value` and text with `"text"`',
+              pos,
+            );
+            parseBraced("block", depth);
+            continue;
+          }
           report("syntax/item", "expected an element, block, string, or `=expr`", pos);
           pos++;
           continue;

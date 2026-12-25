@@ -3,7 +3,7 @@ import { letSchema, type LetHooks } from "./let-schema.ts";
 import { placeholdersOf } from "./message.ts";
 import { FOREIGN_FILTERS, FOREIGN_WORDS } from "./hints.ts";
 import { FORBIDDEN_ELEMENTS, KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
-import { BUILTIN_FILTERS, toFilterDefinition, type PlatformFilter } from "./filters.ts";
+import { BUILTIN_FILTERS, filterKey, toFilterDefinition, type PlatformFilter } from "./filters.ts";
 import { coalesceOperands } from "./expr.ts";
 import { guardsOf, narrowVariants } from "./guards.ts";
 import { compile } from "./compile.ts";
@@ -358,9 +358,7 @@ export const checkAndCompile = (
     }
     if (expr.kind === "filter") {
       const input = expr.named === undefined ? exprKey(expr.input, scope) : undefined;
-      return input === undefined
-        ? undefined
-        : `${input}|${expr.name}(${JSON.stringify(expr.args)})`;
+      return input === undefined ? undefined : filterKey(input, expr.name, expr.args);
     }
     return undefined;
   };
