@@ -5,7 +5,7 @@ const vscode = require("vscode");
 const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 const { serverCommand } = require("./server-command.js");
 
-/** @type {import("vscode-languageclient/node").LanguageClient | undefined} */
+/** The client of the running server; `undefined` until the server has started. */
 let client;
 
 /** Starts `loominate lsp` and connects it to the open `.loom` documents. */
@@ -38,7 +38,7 @@ const start = async () => {
   }
 };
 
-/** @param {import("vscode").ExtensionContext} context */
+/** Called by the editor when a `.loom` file is opened. `context` is its `ExtensionContext`. */
 exports.activate = async (context) => {
   // The server is a program of the workspace, so it starts only in a trusted workspace.
   if (vscode.workspace.isTrusted) {

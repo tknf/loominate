@@ -6,12 +6,20 @@ const MAX_PASSES = 50;
 
 /**
  * Applies the fixes of the given diagnostics to the source they were reported in. A fix that
- * overlaps one already applied, or that lies outside the source, is left out.
+ * overlaps one already applied, or whose offsets are not whole numbers inside the source, is left
+ * out.
  */
 export const applyFixes = (source: string, diagnostics: readonly Diagnostic[]): string => {
   const fixes = diagnostics
     .flatMap((d) => (d.fix === undefined ? [] : [d.fix]))
-    .filter((fix) => 0 <= fix.start && fix.start <= fix.end && fix.end <= source.length)
+    .filter(
+      (fix) =>
+        Number.isInteger(fix.start) &&
+        Number.isInteger(fix.end) &&
+        0 <= fix.start &&
+        fix.start <= fix.end &&
+        fix.end <= source.length,
+    )
     .toSorted((a, b) => a.start - b.start || a.end - b.end);
   let out = "";
   let at = 0;

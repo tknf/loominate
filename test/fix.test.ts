@@ -124,6 +124,12 @@ describe("applying fixes", () => {
     expect(applyFixes("abc", [at(2, 9, "X"), at(-1, 1, "Y"), at(2, 1, "Z")])).toBe("abc");
   });
 
+  test("a fix whose offsets are not whole numbers is left out", () => {
+    expect(applyFixes("abc", [at(1.5, 2, "X"), at(Number.NaN, 2, "Y"), at(0, 2.5, "Z")])).toBe(
+      "abc",
+    );
+  });
+
   test("a fix can insert and delete", () => {
     expect(applyFixes("abc", [at(1, 1, "-"), at(2, 3, "")])).toBe("a-b");
   });
