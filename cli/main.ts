@@ -10,6 +10,7 @@ import {
   formatTemplate,
   render,
   RenderLimitError,
+  validateData,
   type CheckOptions,
   type Diagnostic,
   type Node,
@@ -224,6 +225,16 @@ const runRender = async (args: readonly string[]): Promise<number> => {
   const result = compileTemplate(await readFile(file, "utf8"), view.options);
   if (!result.ok) {
     printResults([{ file, nodes: [], diagnostics: result.diagnostics }], false);
+    return 1;
+  }
+  // Data that does not match the definition would render a page no real request produces.
+  const problems = validateData(view.options.schema, data);
+  if (problems.length > 0) {
+    const dataFile = relative(process.cwd(), resolve(values.data));
+    for (const { path, message } of problems) {
+      process.stderr.write(`${dataFile}: ${path} ${message}\n`);
+    }
+    process.stderr.write("The data does not match the data definition, so nothing is rendered.\n");
     return 1;
   }
   // The command has no renderers of the platform, so their components write nothing.

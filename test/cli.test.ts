@@ -297,6 +297,19 @@ describe("loominate render", () => {
     expect(result.stdout).toMatch(/^page\.loom:1:7 type\/unknown-field /);
   });
 
+  test("prints where the data does not match the definition and renders nothing", async () => {
+    const sub = await setup("render-data", {
+      "schema.json": JSON.stringify(SCHEMA),
+      "data.json": JSON.stringify({ title: 3 }),
+      "page.loom": "h1 { =title }",
+    });
+    const result = runIn(sub, ["page.loom", "--data", "data.json", "--schema", "schema.json"]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("data.json: $.title must be string, but is number");
+    expect(result.stderr).toContain("nothing is rendered");
+  });
+
   test("names the platform components that write nothing", async () => {
     const sub = await setup("render-platform", {
       "schema.json": JSON.stringify(SCHEMA),

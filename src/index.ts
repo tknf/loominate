@@ -19,6 +19,7 @@ export type {
 } from "./ast.ts";
 export { check, type CheckObserver, type CheckOptions, type PlatformComponent } from "./check.ts";
 export { compile, type CompileOptions } from "./compile.ts";
+export { validateData, type DataProblem } from "./data.ts";
 export {
   completeTemplate,
   hoverTemplate,

@@ -112,15 +112,16 @@ const listFilter = (
 
 const pad = (value: number, width: number): string => String(value).padStart(width, "0");
 
+/** The dates and date-times the `date` filter reads. Any other text is output as it is. */
+export const DATE_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/;
+
 /**
  * Format an ISO 8601 date (`2026-12-01`) or date-time (`2026-12-01T10:00:00+09:00`) using the format string.
  * Date-times are converted to `timeZoneOffset`. Supported tokens: `YYYY`, `MM`, `M`, `DD`, `D`, `HH`, `H`, `mm`.
  */
 const formatDate = (value: string, format: string, timeZoneOffset: number): string => {
-  const match =
-    /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/.exec(
-      value,
-    );
+  const match = DATE_PATTERN.exec(value);
   if (match === null) return value;
   const [, y, mo, d, h, mi, sec, zone] = match;
   let year = Number(y);
