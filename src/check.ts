@@ -1,6 +1,6 @@
 import type { Attr, Diagnostic, Expr, Loc, Node, Suggestion } from "./ast.ts";
 import { letSchema, type LetHooks } from "./let-schema.ts";
-import { placeholdersOf } from "./message.ts";
+import { messagePlaceholders, type Messages } from "./message.ts";
 import {
   FOREIGN_FILTERS,
   FOREIGN_WORDS,
@@ -71,9 +71,10 @@ export type CheckOptions = {
   readonly messageKeys?: readonly string[];
   /**
    * Messages by key, in any one language. When provided, their keys are known to `t` as well, and
-   * the values passed to `t` are validated against the `{name}` placeholders of the message.
+   * the values passed to `t` are validated against the `{name}` placeholders of the message. A
+   * message that depends on a count is an object of forms, and takes the count as `count`.
    */
-  readonly messages?: Readonly<Record<string, string>>;
+  readonly messages?: Messages;
   /** Limits enforced during checking. Omitted limits fall back to defaults. */
   readonly limits?: Partial<Pick<Limits, "ops" | "depth" | "nodes">>;
   /** The name of the output format. Defaults to `"html"`. */
@@ -816,6 +817,8 @@ export const checkAndCompile = (
     guards: Guards,
   ): void => {
     const passed = new Set<string>();
+    /** Where a value named `count` that is not a number is written. */
+    let textCount: Loc | undefined;
     for (const { name, value, loc } of expr.named ?? []) {
       if (passed.has(name)) {
         report("filter/argument", `the value \`${name}\` is passed to \`t\` twice`, loc);
@@ -823,6 +826,7 @@ export const checkAndCompile = (
       passed.add(name);
       const resolved = resolve(value, scope, guards, "prop");
       if (resolved === undefined || resolved.kind === "unknown") continue;
+      if (name === "count" && resolved.kind === "string") textCount = loc;
       if (isUnreached(resolved, resolved.key, guards)) continue;
       const label = resolved.key === "" ? "this value" : `\`${resolved.key}\``;
       if (resolved.kind !== "string" && resolved.kind !== "number") {
@@ -867,7 +871,25 @@ export const checkAndCompile = (
       );
       return;
     }
-    const names = placeholders.get(key) ?? placeholdersOf(message);
+    const plural = typeof message !== "string";
+    if (plural && ownValue(message, "other") === undefined) {
+      report(
+        "filter/message-form",
+        `the message \`${key}\` has forms for a count but no \`other\` form, which every count without a form of its own uses`,
+        expr.loc,
+      );
+    }
+    if (plural && textCount !== undefined) {
+      report(
+        "filter/type",
+        `\`t\`: \`count\` chooses the form of the message \`${key}\`, so it must be a number`,
+        textCount,
+      );
+    }
+    // A message with forms needs the count even when no form shows it.
+    const names = placeholders.get(key) ?? [
+      ...new Set([...messagePlaceholders(message), ...(plural ? ["count"] : [])]),
+    ];
     placeholders.set(key, names);
     for (const { name, loc } of expr.named ?? []) {
       if (names.includes(name)) continue;
@@ -883,7 +905,9 @@ export const checkAndCompile = (
       if (passed.has(name)) continue;
       report(
         "filter/missing-placeholder",
-        `the message \`${key}\` needs a value for \`{${name}}\`; write \`"${key}" | t(${name}=...)\``,
+        plural && name === "count"
+          ? `the message \`${key}\` has a form for each count, so it needs the count; write \`"${key}" | t(count=...)\``
+          : `the message \`${key}\` needs a value for \`{${name}}\`; write \`"${key}" | t(${name}=...)\``,
         expr.loc,
       );
     }

@@ -16,7 +16,7 @@ import {
   type ValueRef,
 } from "./ir.ts";
 import { DEFAULT_LIMITS, RenderLimitError } from "./limits.ts";
-import { fillMessage } from "./message.ts";
+import { defaultPlural, fillMessage, messageText } from "./message.ts";
 import { ownValue } from "./own.ts";
 import { hasSchemeOf, isSafeCssValue, isSafeUrl } from "./url.ts";
 
@@ -111,6 +111,7 @@ class Renderer {
     this.context = {
       timeZoneOffset: options.context?.timeZoneOffset ?? 0,
       messages: options.context?.messages ?? {},
+      plural: options.context?.plural ?? defaultPlural,
       maxOutput: this.maxOutput,
     };
     this.slots = zeros(program.slots);
@@ -213,11 +214,15 @@ class Renderer {
         const key = this.evaluate(e.key);
         this.tick(1);
         const values = new Map<string, string>();
+        let count: unknown;
         for (const { name, e: value } of e.values) {
           const v = this.evaluate(value);
+          if (name === "count") count = v;
           values.set(name, typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
         }
-        const message = typeof key === "string" ? ownValue(this.context.messages, key) : undefined;
+        const { messages, plural } = this.context;
+        const message =
+          typeof key === "string" ? messageText(ownValue(messages, key), count, plural) : undefined;
         return message === undefined ? key : fillMessage(message, values, this.maxOutput);
       }
       case "bin":

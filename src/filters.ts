@@ -1,5 +1,6 @@
 import type { Literal } from "./ast.ts";
 import { RenderLimitError } from "./limits.ts";
+import { messageText, type Messages } from "./message.ts";
 import { ownValue } from "./own.ts";
 import {
   describe,
@@ -20,7 +21,12 @@ export type FilterContext = {
   /** Time zone offset from UTC in minutes for formatting dates. */
   readonly timeZoneOffset: number;
   /** Localized messages looked up by key. */
-  readonly messages: Readonly<Record<string, string>>;
+  readonly messages: Messages;
+  /**
+   * Names the form of a message for a count: `zero`, `one`, `two`, `few`, `many`, or `other`.
+   * It must give the same form for the same count. Without it, 0 is `zero` and 1 is `one`.
+   */
+  readonly plural: (count: number) => string;
 };
 
 /** Context passed to built-in filters at render time. */
@@ -341,9 +347,10 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
         : args.length > 0
           ? fail("takes values by name only, like `t(count=cart.count)`")
           : ok(STRING),
+    // Without a count, a message that depends on one gives its `other` form.
     run: (input, _, context) =>
-      typeof input === "string" && Object.hasOwn(context.messages, input)
-        ? context.messages[input]
+      typeof input === "string"
+        ? (messageText(ownValue(context.messages, input), undefined, context.plural) ?? input)
         : input,
     perItem: false,
   },

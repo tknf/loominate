@@ -10,6 +10,7 @@ import { BUILTIN_FILTERS, type FilterRunContext } from "../src/filters.ts";
 
 const context: FilterRunContext = {
   timeZoneOffset: 0,
+  plural: () => "other",
   messages: { hello: "Hello" },
   maxOutput: 1000,
 };

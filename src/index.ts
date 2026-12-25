@@ -46,6 +46,7 @@ export {
 } from "./formats.ts";
 export { IR_VERSION, IrVersionError, type Program } from "./ir.ts";
 export { DEFAULT_LIMITS, RenderLimitError, type Limits } from "./limits.ts";
+export type { Message, Messages, PluralMessage } from "./message.ts";
 export { parse } from "./parse.ts";
 export {
   render,

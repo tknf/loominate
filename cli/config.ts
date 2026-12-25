@@ -3,6 +3,8 @@ import { dirname, resolve } from "node:path";
 import type {
   CheckOptions,
   JsonSchema,
+  Message,
+  Messages,
   OptionalRule,
   PlatformComponent,
   SecurityRules,
@@ -175,16 +177,38 @@ export const readSchema = async (path: string): Promise<JsonSchema> => {
   return schema;
 };
 
-/** Reads a JSON file of messages: an object whose values are all strings. */
-export const readMessages = async (path: string): Promise<Readonly<Record<string, string>>> => {
+const PLURAL_FORMS = ["zero", "one", "two", "few", "many", "other"];
+
+/** Validates one message: a string, or an object with a string for each form of a count. */
+const parseMessage = (path: string, key: string, message: unknown): Message => {
+  if (typeof message === "string") return message;
+  if (!isRecord(message)) {
+    throw new Error(`${path}: message ${key} must be a string or an object of forms`);
+  }
+  const forms = Object.entries(message).map(([form, text]): [string, string] => {
+    if (!PLURAL_FORMS.includes(form) || typeof text !== "string") {
+      throw new Error(
+        `${path}: message ${key} has the form ${form}; a form is one of ${PLURAL_FORMS.join(", ")} and its value is a string`,
+      );
+    }
+    return [form, text];
+  });
+  if (!forms.some(([form]) => form === "other")) {
+    throw new Error(`${path}: message ${key} must have the form other`);
+  }
+  return Object.fromEntries(forms);
+};
+
+/**
+ * Reads a JSON file of messages: an object whose values are strings, or objects of forms for
+ * messages that depend on a count.
+ */
+export const readMessages = async (path: string): Promise<Messages> => {
   const messages = await readJson(path);
   if (!isRecord(messages)) throw new Error(`${path} must contain an object of messages`);
   // `Object.fromEntries` defines own properties, so a key such as `__proto__` stays a key.
   return Object.fromEntries(
-    Object.entries(messages).map(([key, message]) => {
-      if (typeof message !== "string") throw new Error(`${path}: message ${key} must be a string`);
-      return [key, message];
-    }),
+    Object.entries(messages).map(([key, message]) => [key, parseMessage(path, key, message)]),
   );
 };
 
