@@ -1,5 +1,6 @@
 import { PARSE_LIMITS } from "./limits.ts";
 import type { Diagnostic, Expr, Literal, Loc } from "./ast.ts";
+import { ARITHMETIC, PLUS } from "./hints.ts";
 import { isEscaped, readString, skipSpace } from "./source.ts";
 
 export type ExprResult =
@@ -214,10 +215,12 @@ export const parseExpr = (
     if (c === "-" || (c !== undefined && /[0-9]/.test(c))) {
       return { kind: "literal", value: parseNumber(), loc };
     }
+    if (c === "!") throw new ExprError(begin, "write `not value` instead of `!value`");
     if (c === "(") {
       pos++;
       parens++;
       const inner = parseExpression();
+      rejectOperator();
       const close = peekSymbol(")");
       if (close === undefined) throw new ExprError(pos, "missing `)`");
       parens--;
@@ -311,6 +314,9 @@ export const parseExpr = (
     for (const op of ["==", "!=", "<=", ">=", "<", ">"] as const) {
       const next = peekSymbol(op);
       if (next !== undefined) {
+        if ((op === "==" || op === "!=") && source[next] === "=") {
+          throw new ExprError(next, `write \`${op}\` instead of \`${op}=\``);
+        }
         pos = next;
         return { kind: "binary", op, left, right: parseCoalesce(), loc: left.loc };
       }
@@ -361,8 +367,25 @@ export const parseExpr = (
 
   const parseExpression = (): Expr => (peekWord()?.word === "if" ? parseConditional() : parseOr());
 
+  /** Reports an operator of another language after an expression, with the way to write it here. */
+  const rejectOperator = (): void => {
+    const p = skip(pos);
+    const c = source[p];
+    const next = source[p + 1];
+    if (c === "&" && next === "&") throw new ExprError(p, "write `and` instead of `&&`");
+    if (c === "|" && next === "|") throw new ExprError(p, "write `or` instead of `||`");
+    if (c === "?" && next !== "?") {
+      throw new ExprError(p, "write `if cond then a else b` instead of `cond ? a : b`");
+    }
+    if (c === "+") throw new ExprError(p, PLUS);
+    if (c === "-" || c === "*" || c === "%" || (c === "/" && next !== "/")) {
+      throw new ExprError(p, ARITHMETIC);
+    }
+  };
+
   try {
     const expr = parseExpression();
+    rejectOperator();
     return { ok: true, expr, end: pos };
   } catch (error) {
     if (error instanceof ExprError) {

@@ -88,6 +88,18 @@ const CASES: readonly Case[] = [
     bad: 'a(href="/tags/{title}") { }',
     good: 'a(href="#tag-{title}") { }',
   },
+  { code: "syntax/foreign", bad: "for t in tags { }", good: "each t in tags { }" },
+  { code: "syntax/foreign", bad: "p { {{ title }} }", good: "p { =title }" },
+  { code: "syntax/foreign", bad: "<p>", good: "p { }" },
+  { code: "syntax/foreign", bad: "<!-- note -->", good: "// note" },
+  { code: "syntax/expression", bad: "p { =count + 1 }", good: 'p { "{count}1" }' },
+  {
+    code: "syntax/expression",
+    bad: "if title && count > 0 { }",
+    good: "if title and count > 0 { }",
+  },
+  { code: "structure/unknown-element", bad: "dvi { }", good: "div { }" },
+  { code: "structure/unknown-element", bad: "card { }", good: "my-card { }" },
   // Structure
   { code: "structure/unclosed", bad: "p { ", good: "p { }" },
   { code: "structure/stray-close", bad: "p { } }", good: "p { }" },

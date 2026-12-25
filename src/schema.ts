@@ -760,22 +760,27 @@ export const concatSchema = (expr: Extract<Expr, { kind: "concat" }>): JsonSchem
 };
 
 export const closestName = (name: string, candidates: readonly string[]): string | undefined => {
+  /** Edit distance where swapping two neighboring characters counts as one edit. */
   const distance = (a: string, b: string): number => {
-    const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+    let before: number[] = [];
+    let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
     for (let i = 1; i <= a.length; i++) {
-      let prev = row[0] ?? 0;
-      row[0] = i;
+      const row = [i];
       for (let j = 1; j <= b.length; j++) {
-        const current = row[j] ?? 0;
-        row[j] = Math.min(
-          current + 1,
+        let cost = Math.min(
+          (previous[j] ?? 0) + 1,
           (row[j - 1] ?? 0) + 1,
-          prev + (a[i - 1] === b[j - 1] ? 0 : 1),
+          (previous[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1),
         );
-        prev = current;
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+          cost = Math.min(cost, (before[j - 2] ?? 0) + 1);
+        }
+        row.push(cost);
       }
+      before = previous;
+      previous = row;
     }
-    return row[b.length] ?? 0;
+    return previous[b.length] ?? 0;
   };
   let best: string | undefined;
   let bestDistance = Math.max(2, Math.floor(name.length / 3));

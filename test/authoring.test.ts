@@ -267,3 +267,136 @@ describe("values embedded in strings", () => {
     expect(result.program.maxOps).toBeGreaterThan(5);
   });
 });
+
+describe("unknown element names", () => {
+  test("a misspelled element is reported with the closest name", () => {
+    expect(codesOf("dvi { }")).toEqual(["structure/unknown-element"]);
+    expect(messageOf("dvi { }")).toBe("<dvi> is not an HTML element; did you mean `div`?");
+    expect(messageOf("sectoin { }")).toContain("did you mean `section`?");
+  });
+
+  test("an unknown name without a close match names the rule for custom elements", () => {
+    expect(messageOf("wrapper { }")).toContain("a custom element needs a hyphen");
+  });
+
+  test("HTML, SVG, and MathML elements and custom elements are accepted", () => {
+    const source =
+      'main { search { } hgroup { } svg { linearGradient(id="g") { stop(offset="0") } feGaussianBlur() } math { mfrac { mi { "a" } mn { "2" } } } my-card(data-x="1") { } }';
+    expect(codesOf(source)).toEqual([]);
+    expect(renderOf("my-card { =title }")).toBe("<my-card>Page</my-card>");
+  });
+
+  test("a forbidden element is reported as forbidden only", () => {
+    expect(codesOf("frameset { }")).toEqual(["security/forbidden-element"]);
+  });
+
+  test("element names of other tree formats are not checked against HTML", () => {
+    const xml = {
+      name: "xml",
+      base: "tree" as const,
+      escapeText: (value: string) => value,
+      escapeAttr: (value: string) => value,
+      voidElements: [],
+    };
+    expect(codesOf("urlset { loc { =title } }", { format: "xml", formats: { xml } })).toEqual([]);
+  });
+});
+
+describe("hints for syntax of other languages", () => {
+  test.each([
+    ["for t in tags { li { =t } }", "each item in list"],
+    ["foreach (tags as t) { li { } }", "each item in list"],
+    ["while open { }", "each item in list"],
+    ["if open { } elsif count > 1 { }", "else if cond"],
+    ["unless open { p { } }", "if not cond"],
+    ['include "header"', "place a component"],
+    ["assign x = title", "let name = value"],
+    ["echo title", "=value"],
+    ["{{ title }}", "=value"],
+    ["{% if open %}", "if cond { }"],
+    ["<div>", "without angle brackets"],
+    ['<a href="x">', "without angle brackets"],
+    ["<!-- note -->", "// ..."],
+    ["/* note */", "// ..."],
+    ["p { $title }", "without `$`"],
+  ])("%s", (source, hint) => {
+    expect(codesOf(source)[0]).toBe("syntax/foreign");
+    expect(messageOf(source)).toContain(hint);
+  });
+
+  test("a statement of another language reports once and keeps its braces matched", () => {
+    expect(codesOf("ul { for t in tags { li { } } }\np { }")).toEqual(["syntax/foreign"]);
+    expect(codesOf("p { {{ title }} }")).toEqual(["syntax/foreign"]);
+    expect(codesOf("<!-- a\nb -->\np { }")).toEqual(["syntax/foreign"]);
+  });
+
+  test("a closing keyword alone is reported as an unknown element with the hint", () => {
+    expect(codesOf("if open { p { } }\nendif")).toEqual(["structure/unknown-element"]);
+    expect(messageOf("if open { p { } }\nendif")).toContain("blocks end with `}`");
+  });
+
+  test("a word of another language is still an element name in other tree formats", () => {
+    const xml = {
+      name: "xml",
+      base: "tree" as const,
+      escapeText: (value: string) => value,
+      escapeAttr: (value: string) => value,
+      voidElements: [],
+    };
+    const options = { format: "xml", formats: { xml } };
+    expect(codesOf('include(href="a")\nfor { =title }', options)).toEqual([]);
+  });
+
+  test.each([
+    ["p { =count + 1 }", "`+` is not available"],
+    ['p { =title + "!" }', "embed values in a string"],
+    ["p { =count - 1 }", "arithmetic is not available"],
+    ["p { =count * 2 }", "arithmetic is not available"],
+    ["p { =count / 2 }", "arithmetic is not available"],
+    ["p { =count % 2 }", "arithmetic is not available"],
+    ["p(title=(count + 1)) { }", "`+` is not available"],
+    ['p(title="n {count + 1}") { }', "`+` is not available"],
+    ["if open && count > 1 { }", "write `and`"],
+    ["if open || count > 1 { }", "write `or`"],
+    ["if !open { }", "write `not value`"],
+    ['p { =open ? "a" : "b" }', "if cond then a else b"],
+    ["if count === 1 { }", "write `==`"],
+    ["if count !== 1 { }", "write `!=`"],
+    ["if count = 1 { }", "write `==` to compare"],
+  ])("%s", (source, hint) => {
+    expect(codesOf(source)[0]).toMatch(/^syntax\/(expression|embed)$/);
+    expect(messageOf(source)).toContain(hint);
+  });
+
+  test("a comment after a value is not arithmetic", () => {
+    expect(renderOf("p { =count // the count\n}")).toBe("<p>3</p>");
+    expect(renderOf("p(title=(count // the count\n)) { }")).toBe('<p title="3"></p>');
+  });
+
+  test.each([
+    ['p { =note | default("-") }', "value ?? fallback"],
+    ["p { =title | escape }", "escaped automatically"],
+    ["p { =body | raw }", "HTML type"],
+    ['p { =title | append("!") }', "embed values in a string"],
+    ["p { =tags | length }", "use `size`"],
+    ["p { =title | upper }", "use `upcase`"],
+    ["p { =tags | sort }", "done by the platform"],
+    ["p { =count | plus(1) }", "calculations are done by the platform"],
+    ['p { =title | replace("a", "b") }', "register a filter"],
+    ["p { =title | upcas }", "did you mean `upcase`?"],
+  ])("%s", (source, hint) => {
+    expect(codesOf(source)).toEqual(["filter/unknown"]);
+    expect(messageOf(source)).toContain(hint);
+  });
+
+  test("a platform filter with the name of a foreign filter is used as registered", () => {
+    const filters = { default: { input: ["string" as const], args: [], output: str } };
+    expect(codesOf("p { =title | default }", { filters })).toEqual([]);
+  });
+
+  test("the length of a list or string is reported with the size filter", () => {
+    expect(messageOf("p { =tags.length }")).toContain("write `tags | size` for its length");
+    expect(messageOf("p { =title.size }")).toContain("write `title | size` for its length");
+    expect(messageOf("p { =count.length }")).toBe("`count` has no properties");
+  });
+});

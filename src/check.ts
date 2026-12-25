@@ -1,6 +1,7 @@
 import type { Attr, Diagnostic, Expr, Loc, Node } from "./ast.ts";
 import { letSchema, type LetHooks } from "./let-schema.ts";
-import { isComponentTag } from "./html.ts";
+import { FOREIGN_FILTERS, FOREIGN_WORDS } from "./hints.ts";
+import { KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
 import { BUILTIN_FILTERS, toFilterDefinition, type PlatformFilter } from "./filters.ts";
 import { coalesceOperands } from "./expr.ts";
 import { guardsOf, narrowVariants } from "./guards.ts";
@@ -471,13 +472,16 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
         const input = resolve(expr.input, scope, guards, "prop");
         const filter = filterOf(expr.name);
         if (filter === undefined) {
-          const hint = closestName(expr.name, [
+          const closest = closestName(expr.name, [
             ...Object.keys(BUILTIN_FILTERS),
             ...Object.keys(options.filters ?? {}),
           ]);
+          const hint =
+            ownValue(FOREIGN_FILTERS, expr.name) ??
+            (closest === undefined ? undefined : `did you mean \`${closest}\`?`);
           report(
             "filter/unknown",
-            `unknown filter \`${expr.name}\`${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
+            `unknown filter \`${expr.name}\`${hint === undefined ? "" : `; ${hint}`}`,
             expr.loc,
           );
           return undefined;
@@ -558,7 +562,14 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
       }
       if (current.kind === "unknown") return undefined;
       if (current.kind !== "object") {
-        report("type/not-object", `\`${key}\` has no properties`, expr.loc);
+        const sized =
+          (current.kind === "array" || current.kind === "string") &&
+          (segment === "length" || segment === "size" || segment === "count");
+        report(
+          "type/not-object",
+          `\`${key}\` has no properties${sized ? `; write \`${key} | size\` for its length` : ""}`,
+          expr.loc,
+        );
         return undefined;
       }
       let next: JsonSchema | undefined;
@@ -1022,6 +1033,19 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
     }
     if (FORBIDDEN_ELEMENTS.has(tag)) {
       report("security/forbidden-element", `<${node.tag}> is not allowed`, node.loc);
+    } else if (!tag.includes("-") && !KNOWN_ELEMENTS.has(tag)) {
+      // A name with a hyphen is a custom element; any other unknown name is a typo.
+      const closest = closestName(tag, [...KNOWN_ELEMENTS]);
+      const hint =
+        ownValue(FOREIGN_WORDS, tag) ??
+        (closest === undefined
+          ? "a custom element needs a hyphen in its name, like `my-element`"
+          : `did you mean \`${closest}\`?`);
+      report(
+        "structure/unknown-element",
+        `<${node.tag}> is not an HTML element; ${hint}`,
+        node.loc,
+      );
     }
     const seen = new Set<string>();
     for (const attr of node.attrs) {

@@ -1,7 +1,9 @@
 import type { BaseForm, Diagnostic, Expr, Loc, Node, ParseResult, StructType } from "./ast.ts";
 import { parseExpr, parseString, plainText, stringExpr, type StringParts } from "./expr.ts";
 import { parseElementHead } from "./parse-inline.ts";
+import { FOREIGN_WORDS } from "./hints.ts";
 import { PARSE_LIMITS } from "./limits.ts";
+import { ownValue } from "./own.ts";
 import { createLocator, lineEnd } from "./source.ts";
 
 /** Maximum allowed recursion depth for components, matching the default nesting limit. */
@@ -75,6 +77,66 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
   const wordAt = (word: string): boolean =>
     source.startsWith(word, pos) && /[\s({]/.test(source[pos + word.length] ?? "");
 
+  /** Offset after `close` when it comes on the line of `from`, otherwise `fallback`. */
+  const afterOnLine = (close: string, from: number, fallback: number): number => {
+    const at = source.indexOf(close, from);
+    return at === -1 || at > lineEnd(source, from) ? fallback : at + close.length;
+  };
+
+  /**
+   * Recognizes syntax of other languages at the current position. Returns the way to write the
+   * same here and the offset to continue from, or `undefined` for anything else.
+   */
+  const foreignAt = (): { readonly message: string; readonly end: number } | undefined => {
+    if (source.startsWith("<!--", pos) || source.startsWith("/*", pos)) {
+      const close = source.startsWith("<!--", pos) ? "-->" : "*/";
+      const at = source.indexOf(close, pos);
+      return {
+        message: "comments are written as `// ...` to the end of the line",
+        end: at === -1 ? source.length : at + close.length,
+      };
+    }
+    if (source[pos] === "<") {
+      return {
+        message:
+          'elements are written without angle brackets and closing tags, like `div.card(id="a") { }`',
+        end: afterOnLine(">", pos, pos + 1),
+      };
+    }
+    if (source.startsWith("{{", pos)) {
+      return {
+        message: "output a value with `=value`; `{{ }}` is not used",
+        end: afterOnLine("}}", pos, pos + 2),
+      };
+    }
+    if (source.startsWith("{%", pos)) {
+      return {
+        message:
+          "blocks are written as `if cond { }` and `each item in list { }`; `{% %}` is not used",
+        end: afterOnLine("%}", pos, pos + 2),
+      };
+    }
+    if (source[pos] === "$") {
+      return { message: "write names without `$`, like `=title`", end: pos + 1 };
+    }
+    const word = /[A-Za-z_][A-Za-z0-9_]*/y;
+    word.lastIndex = pos;
+    const match = word.exec(source);
+    const hint = match === null ? undefined : ownValue(FOREIGN_WORDS, match[0]);
+    if (match === null || hint === undefined) return undefined;
+    // An element is followed by `{`, `(`, `.`, or the end of its line; a statement by its operands.
+    let p = pos + match[0].length;
+    if (source[p] !== " " && source[p] !== "\t") return undefined;
+    while (source[p] === " " || source[p] === "\t") p++;
+    if (!/[A-Za-z0-9_"$(!]/.test(source[p] ?? "")) return undefined;
+    const brace = source.indexOf("{", p);
+    const end = lineEnd(source, p);
+    return {
+      message: `\`${match[0]}\` is not used; ${hint}`,
+      end: brace !== -1 && brace < end ? brace : end,
+    };
+  };
+
   /** Reads `{` and parses children up to `}`. Returns an empty array if `{` is missing. */
   const parseBraced = (owner: string, depth: number): Node[] => {
     skipWs();
@@ -102,6 +164,16 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
       return undefined;
     }
     pos = result.end;
+    skipWs();
+    if (source[pos] === "=" && source[pos + 1] !== "=") {
+      report(
+        "syntax/expression",
+        "write `==` to compare values; a single `=` outputs a value",
+        pos,
+      );
+      pos++;
+      return undefined;
+    }
     const consequent = parseBraced("if", depth);
     skipWs();
     let alternate: Node[] = [];
@@ -312,6 +384,20 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
         const body = parseBraced("component", depth);
         nodes.push({ kind: "component", name: match[1], props, depth: componentDepth, body, loc });
       } else {
+        const foreign = foreignAt();
+        if (foreign !== undefined) {
+          report("syntax/foreign", foreign.message, pos);
+          pos = foreign.end;
+          // Read the block of a statement so its braces do not look unmatched.
+          if (
+            source[pos] === "{" &&
+            !source.startsWith("{{", pos) &&
+            !source.startsWith("{%", pos)
+          ) {
+            parseBraced("block", depth);
+          }
+          continue;
+        }
         const head = parseElementHead(source, pos, locate, diagnostics);
         if (head === undefined) {
           report("syntax/item", "expected an element, block, string, or `=expr`", pos);
