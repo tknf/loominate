@@ -20,6 +20,8 @@ export type CExpr =
   /** `loop` property for the loop whose item is stored in `slot`. */
   | { readonly k: "lp"; readonly slot: number; readonly p: LoopProperty }
   | { readonly k: "range"; readonly from: number; readonly to: number }
+  /** A string joined from parts. Only strings and numbers are joined. */
+  | { readonly k: "cat"; readonly parts: readonly CExpr[] }
   /** Inline `if`: `a` when `t` is truthy, otherwise `b`. */
   | { readonly k: "cond"; readonly t: CExpr; readonly a: CExpr; readonly b: CExpr };
 

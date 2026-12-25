@@ -24,6 +24,7 @@ import {
   validateSchema,
   literalSchema,
   STRING_SCHEMA,
+  concatSchema,
   createTypeKey,
   describe,
   extendDescribed,
@@ -428,6 +429,8 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
       }
       case "cond":
         return resolveConditional(expr, scope, guards, position);
+      case "concat":
+        return resolveConcat(expr, scope, guards, position);
       case "not":
         resolve(expr.operand, scope, guards, "test");
         if (position !== "test")
@@ -685,6 +688,60 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
     return extendDescribed(first, { nullable, key: "" });
   };
 
+  /**
+   * Resolves the type of a string with embedded values. Every embedded value must be a string or
+   * a number that is not null and not HTML. The result is a string; when the text starts with
+   * `#`, it is a URL that refers to a place in the same document.
+   */
+  const resolveConcat = (
+    expr: Extract<Expr, { kind: "concat" }>,
+    scope: Scope,
+    guards: Guards,
+    position: Position,
+  ): Resolved => {
+    for (const part of expr.parts) {
+      if (part.kind === "literal") continue;
+      const value = resolve(part, scope, guards, "prop");
+      if (value === undefined || value.kind === "unknown") continue;
+      const label = value.key === "" ? "this value" : `\`${value.key}\``;
+      if (value.kind !== "string" && value.kind !== "number") {
+        report(
+          "type/embed",
+          `${label} is ${value.kind} and cannot be embedded in a string; only strings and numbers can`,
+          part.loc,
+        );
+      } else if (value.nullable && !guards.has(value.key)) {
+        report(
+          "type/nullable",
+          `${label} may be null; give a fallback inside the braces, like \`{${value.key === "" ? "value" : value.key} ?? "..."}\``,
+          part.loc,
+        );
+      } else if (isHtml(value.schema)) {
+        report(
+          "type/embed",
+          `${label} is HTML and cannot be embedded in a string; write it on its own as \`=${value.key === "" ? "value" : value.key}\``,
+          part.loc,
+        );
+      }
+    }
+    const resolved: Resolved = {
+      kind: "string",
+      nullable: false,
+      schema: concatSchema(expr),
+      key: "",
+    };
+    if (position === "url" && !isUri(resolved.schema)) {
+      report(
+        "type/url-required",
+        'a URL attribute accepts text with embedded values only when the text starts with `#`; pass any other URL as a field with `format: "uri"`',
+        expr.loc,
+      );
+      return resolved;
+    }
+    checkPosition(resolved, position, guards, expr.loc);
+    return resolved;
+  };
+
   /** Branches of an inline `if` chain, each with the facts known when it is chosen. */
   const branchesOf = (
     expr: Extract<Expr, { kind: "cond" }>,
@@ -879,18 +936,6 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
     }
   };
 
-  /** Reports attributes with `{expr}` inside a quoted string, where it is treated as literal text. */
-  const reportQuotedExpression = (attr: Attr): void => {
-    if (attr.value.kind !== "static") return;
-    const match = /\{\s*([A-Za-z_][\w.]*)\s*\}/.exec(attr.value.value);
-    if (match === null) return;
-    report(
-      "syntax/quoted-expression",
-      `${attr.name} attribute value \`{${match[1]}}\` is printed as a string; write expressions without quotes`,
-      attr.loc,
-    );
-  };
-
   /**
    * Checks static URL attribute values. Strips tabs, newlines, and whitespace and treats `\`
    * as `/` like browsers. Checks every URL in multi-URL attributes like `srcset` and `ping`.
@@ -1004,7 +1049,6 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
       }
       const valueGuards = conditionGuards(attr, scope, guards);
       if (attr.value.kind === "static") {
-        reportQuotedExpression(attr);
         checkStaticUrl(tag, name, attr);
         checkCssUrl(name, attr);
         continue;
@@ -1048,8 +1092,7 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
       }
       seen.add(attr.name);
       const valueGuards = conditionGuards(attr, scope, guards);
-      if (attr.value.kind === "static") reportQuotedExpression(attr);
-      else resolve(attr.value.expr, scope, valueGuards, "attr");
+      if (attr.value.kind === "expr") resolve(attr.value.expr, scope, valueGuards, "attr");
     }
     walk(node.children, scope, guards, componentStack);
   };
@@ -1087,7 +1130,6 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
     }
     if (platform !== undefined) {
       for (const attr of node.attrs) {
-        reportQuotedExpression(attr);
         if (!platform.props.includes(attr.name)) {
           report("component/unknown-prop", `${node.tag} has no prop \`${attr.name}\``, attr.loc);
         } else if (attr.value.kind === "expr") {
@@ -1157,7 +1199,6 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
         continue;
       }
       const id = `${attr.name}#${nextId++}`;
-      reportQuotedExpression(attr);
       if (attr.value.kind === "static") {
         inner.set(attr.name, { id, schema: STRING_SCHEMA });
         propSchemas.set(attr.name, { schema: STRING_SCHEMA, nullable: false });
@@ -1463,6 +1504,8 @@ const exprSize = (expr: Expr): number => {
       return 1 + exprSize(expr.left) + exprSize(expr.right);
     case "filter":
       return 1 + exprSize(expr.input);
+    case "concat":
+      return expr.parts.reduce((sum, part) => sum + exprSize(part), 1);
     case "cond":
       return (
         1 +

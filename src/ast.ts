@@ -33,6 +33,15 @@ export type Expr =
       readonly loc: Loc;
     }
   | {
+      /**
+       * A string with embedded values, such as `"work-{work.id}"`. The parts are joined in order;
+       * the text between the values is stored as string literals.
+       */
+      readonly kind: "concat";
+      readonly parts: readonly Expr[];
+      readonly loc: Loc;
+    }
+  | {
       /** Literal integer range (`1..5`), allowed only as the list of `each`. */
       readonly kind: "range";
       readonly from: number;

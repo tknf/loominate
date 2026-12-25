@@ -284,6 +284,26 @@ describe("inline if and let", () => {
   });
 });
 
+describe("embedded values", () => {
+  test.each(SEEDS)("seed %i: an embedded value outputs the same as a separate value", (seed) => {
+    const r = createRandom(seed);
+    const data = randomData(r);
+    const embedded = renderChecked('p { "a {s} b {n} c {o ?? "-"}" }', "html", data);
+    const separate = renderChecked('p { "a " =s " b " =n " c " =o ?? "-" }', "html", data);
+    expect(embedded).toBe(separate);
+  });
+
+  test.each(SEEDS)("seed %i: an embedded attribute value stays inside its quotes", (seed) => {
+    const r = createRandom(seed);
+    const data = randomData(r);
+    const output = renderChecked('p(id="x-{s}-{n}" title="{s}{s}") { }', "html", data);
+    const match = /^<p id="([^"]*)" title="([^"]*)"><\/p>$/.exec(output);
+    expect(match, output).not.toBeNull();
+    const built = renderChecked('let v = "x-{s}-{n}"\np(id=v title="{s}{s}") { }', "html", data);
+    expect(built).toBe(output);
+  });
+});
+
 describe("JSON output", () => {
   const value = (r: Random, depth: number, scope: "root" | "item"): string => {
     const fields = scope === "item" ? ["i.s", "i.u", "i.o", "s", "n", "o"] : ["s", "n", "u", "o"];

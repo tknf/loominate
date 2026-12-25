@@ -175,6 +175,19 @@ class Renderer {
       }
       case "cond":
         return truthy(this.evaluate(e.t)) ? this.evaluate(e.a) : this.evaluate(e.b);
+      case "cat": {
+        let joined = "";
+        for (const part of e.parts) {
+          const v = this.evaluate(part);
+          if (typeof v === "string") joined += v;
+          else if (typeof v === "number") joined += String(v);
+        }
+        // Reject a string over the output limit even when it is not output.
+        if (!(joined.length <= this.maxOutput)) {
+          throw new RenderLimitError("output", this.maxOutput);
+        }
+        return joined;
+      }
       case "range": {
         // Abort before allocating the range array if its length alone exceeds the limit.
         const length = Math.max(0, e.to - e.from + 1);

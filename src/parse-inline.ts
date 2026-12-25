@@ -1,6 +1,6 @@
 import type { Attr, AttrValue, Diagnostic, Loc } from "./ast.ts";
-import { parseExpr } from "./expr.ts";
-import { isIdentPart, isIdentStart, lineEnd, readString } from "./source.ts";
+import { parseExpr, parseString, plainText, stringExpr } from "./expr.ts";
+import { isIdentPart, isIdentStart, lineEnd } from "./source.ts";
 
 /** Parsed element head (`tag.class(attrs)`) shared by indent and brace syntax. */
 export type ElementHead = {
@@ -102,18 +102,39 @@ export const parseElementHead = (
       }
       p++;
       if (source[p] === '"') {
-        const string = readString(source, p, true);
-        if (string === undefined) {
-          diagnostics.push({
-            code: "syntax/unclosed-string",
-            message: `unclosed quote in attribute \`${name}\``,
-            loc,
-          });
-          p = source.length;
+        const string = parseString(source, p, true, locate);
+        if (!string.ok) {
+          diagnostics.push(
+            string.message === undefined
+              ? {
+                  code: "syntax/unclosed-string",
+                  message: `unclosed quote in attribute \`${name}\``,
+                  loc,
+                }
+              : { code: "syntax/embed", message: string.message, loc: locate(string.offset) },
+          );
+          p = string.end;
+          if (string.message === undefined) break;
+          recover();
           break;
         }
+        const written = source.slice(p + 2, string.end - 2).trim();
         p = string.end;
-        if (add(name, { kind: "static", value: string.value }, loc)) continue;
+        const text = plainText(string.parts);
+        const [only] = string.parts;
+        if (string.parts.length === 1 && only !== undefined && typeof only !== "string") {
+          // A value alone needs no quotes; quotes are for text around embedded values.
+          diagnostics.push({
+            code: "syntax/quoted-expression",
+            message: `write \`${name}=${written}\` without quotes and braces; quotes are for text with embedded values, like \`${name}="item-{id}"\``,
+            loc,
+          });
+        }
+        const value: AttrValue =
+          text === undefined
+            ? { kind: "expr", expr: stringExpr(string.parts, loc) }
+            : { kind: "static", value: text };
+        if (add(name, value, loc)) continue;
         recover();
         break;
       }

@@ -1,4 +1,4 @@
-import type { Diagnostic, Literal } from "./ast.ts";
+import type { Diagnostic, Expr, Literal } from "./ast.ts";
 import { ownValue } from "./own.ts";
 
 /** Subset of JSON Schema (Draft 2020-12) accepted by Loominate. */
@@ -745,6 +745,20 @@ const ANYOF_EXCLUSIVE = [
 ] as const;
 
 /** Find the closest matching property name when a name is missing from the schema. */
+/** Type of a URL that refers to a place in the same document, such as `#top`. */
+const FRAGMENT_SCHEMA: JsonSchema = { type: "string", format: "uri", description: "fragment URL" };
+
+/**
+ * Type of a string with embedded values. A string whose text starts with `#` stays inside the
+ * same document whatever the values are, so it has the type of a URL.
+ */
+export const concatSchema = (expr: Extract<Expr, { kind: "concat" }>): JsonSchema => {
+  const [first] = expr.parts;
+  return first?.kind === "literal" && typeof first.value === "string" && first.value.startsWith("#")
+    ? FRAGMENT_SCHEMA
+    : STRING_SCHEMA;
+};
+
 export const closestName = (name: string, candidates: readonly string[]): string | undefined => {
   const distance = (a: string, b: string): number => {
     const row = Array.from({ length: b.length + 1 }, (_, i) => i);

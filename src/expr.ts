@@ -1,6 +1,6 @@
 import { PARSE_LIMITS } from "./limits.ts";
 import type { Diagnostic, Expr, Literal, Loc } from "./ast.ts";
-import { readString, skipSpace } from "./source.ts";
+import { isEscaped, readString, skipSpace } from "./source.ts";
 
 export type ExprResult =
   | { readonly ok: true; readonly expr: Expr; readonly end: number }
@@ -12,21 +12,114 @@ const KEYWORDS = new Set(["and", "or", "not", "true", "false", "null", "if", "th
 
 class ExprError extends Error {
   readonly offset: number;
-  constructor(offset: number, message: string) {
+  readonly code: string;
+  /** Where parsing can go on; the callers continue after this offset. */
+  readonly end: number;
+  constructor(offset: number, message: string, code = "syntax/expression", end = offset) {
     super(message);
     this.offset = offset;
+    this.code = code;
+    this.end = end;
   }
 }
+
+/** The parts of a string: text and embedded values in written order. A plain string has one part. */
+export type StringParts = readonly (string | Expr)[];
+
+export type StringResult =
+  | { readonly ok: true; readonly parts: StringParts; readonly end: number }
+  /** `message` is undefined when the string is not closed. `end` is where parsing can go on. */
+  | {
+      readonly ok: false;
+      readonly message: string | undefined;
+      readonly offset: number;
+      readonly end: number;
+    };
+
+const EMBED_HINT = "`{value}` embeds a value in a string; write `\\{` for a literal `{`";
+
+/**
+ * Reads a string whose opening `"` is at `start`. `{expr}` embeds the value of an expression,
+ * and `\"`, `\\`, and `\{` stand for `"`, `\`, and `{`. A string inside an embedded expression
+ * cannot embed again, so the nesting of strings is bounded.
+ */
+export const parseString = (
+  source: string,
+  start: number,
+  multiline: boolean,
+  locate: (offset: number) => Loc,
+): StringResult => {
+  const parts: (string | Expr)[] = [];
+  let text = "";
+  let p = start + 1;
+  for (;;) {
+    const c = source[p];
+    if (c === undefined || (c === "\n" && !multiline)) {
+      return { ok: false, message: undefined, offset: start, end: source.length };
+    }
+    if (c === '"') {
+      if (text !== "" || parts.length === 0) parts.push(text);
+      return { ok: true, parts, end: p + 1 };
+    }
+    if (c === "\\" && isEscaped(source[p + 1])) {
+      text += source[p + 1] ?? "";
+      p += 2;
+      continue;
+    }
+    if (c !== "{") {
+      text += c;
+      p++;
+      continue;
+    }
+    const result = parseExpr(source, p + 1, locate, true);
+    let close = result.end;
+    while (source[close] === " " || source[close] === "\t") close++;
+    if (!result.ok || source[close] !== "}") {
+      // An unclosed string swallows the braces of the template, so report the missing quote.
+      const whole = readString(source, start, multiline);
+      if (whole === undefined) {
+        return { ok: false, message: undefined, offset: start, end: source.length };
+      }
+      const reason = result.ok ? "missing `}` after the value" : result.diagnostic.message;
+      return { ok: false, message: `${reason}; ${EMBED_HINT}`, offset: p, end: whole.end };
+    }
+    if (text !== "") parts.push(text);
+    text = "";
+    parts.push(result.expr);
+    p = close + 1;
+  }
+};
+
+/** Returns the text of a string without embedded values, or `undefined` if it embeds a value. */
+export const plainText = (parts: StringParts): string | undefined => {
+  const [only] = parts;
+  return parts.length === 1 && typeof only === "string" ? only : undefined;
+};
+
+/** Converts the parts of a string to a literal or, with embedded values, a `concat` expression. */
+export const stringExpr = (parts: StringParts, loc: Loc): Expr => {
+  const plain = plainText(parts);
+  if (plain !== undefined) return { kind: "literal", value: plain, loc };
+  return {
+    kind: "concat",
+    parts: parts.map((part) =>
+      typeof part === "string" ? { kind: "literal", value: part, loc } : part,
+    ),
+    loc,
+  };
+};
 
 /**
  * Parse one expression from `source` starting at `start`.
  * Does not consume trailing whitespace; stops before characters that cannot continue an expression
- * (such as `}`, `{`, `)`, or newline).
+ * (such as `}`, `{`, `)`, or newline). `embedded` is true for an expression inside `{ }` in a
+ * string, where a string cannot embed another value.
  */
 export const parseExpr = (
   source: string,
   start: number,
   locate: (offset: number) => Loc,
+  embedded = false,
 ): ExprResult => {
   let pos = start;
   let nodes = 0;
@@ -98,11 +191,25 @@ export const parseExpr = (
     const begin = pos;
     const loc = locate(begin);
     const c = source[pos];
-    if (c === '"') {
+    if (c === '"' && embedded) {
       const string = readString(source, pos, false);
       if (string === undefined) throw new ExprError(begin, "unclosed string");
+      if (string.brace) {
+        throw new ExprError(begin, "a string inside `{ }` cannot embed another value");
+      }
       pos = string.end;
       return { kind: "literal", value: string.value, loc };
+    }
+    if (c === '"') {
+      const string = parseString(source, pos, false, locate);
+      if (!string.ok) {
+        if (string.message === undefined) throw new ExprError(begin, "unclosed string");
+        throw new ExprError(string.offset, string.message, "syntax/embed", string.end - 1);
+      }
+      pos = string.end;
+      // Each embedded value counts toward the size of the expression.
+      for (let i = 1; i < string.parts.length; i++) count();
+      return stringExpr(string.parts, loc);
     }
     if (c === "-" || (c !== undefined && /[0-9]/.test(c))) {
       return { kind: "literal", value: parseNumber(), loc };
@@ -262,11 +369,11 @@ export const parseExpr = (
       return {
         ok: false,
         diagnostic: {
-          code: "syntax/expression",
+          code: error.code,
           message: error.message,
           loc: locate(error.offset),
         },
-        end: error.offset,
+        end: error.end,
       };
     }
     throw error;

@@ -1,8 +1,8 @@
 import type { BaseForm, Diagnostic, Expr, Loc, Node, ParseResult, StructType } from "./ast.ts";
-import { parseExpr } from "./expr.ts";
+import { parseExpr, parseString, plainText, stringExpr, type StringParts } from "./expr.ts";
 import { parseElementHead } from "./parse-inline.ts";
 import { PARSE_LIMITS } from "./limits.ts";
-import { createLocator, lineEnd, readString } from "./source.ts";
+import { createLocator, lineEnd } from "./source.ts";
 
 /** Maximum allowed recursion depth for components, matching the default nesting limit. */
 const MAX_DEPTH = 32;
@@ -52,6 +52,25 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
       if (!source.startsWith("//", pos)) return;
       pos = lineEnd(source, pos);
     }
+  };
+  /**
+   * Reads the string at the current position. Reports an error and returns `undefined` if the
+   * string is not closed or an embedded value is malformed.
+   */
+  const readText = (): StringParts | undefined => {
+    const string = parseString(source, pos, true, locate);
+    pos = string.end;
+    if (string.ok) return string.parts;
+    if (string.message === undefined) report("syntax/string", "unclosed string", string.offset);
+    else report("syntax/embed", string.message, string.offset);
+    return undefined;
+  };
+  /** A string as a node: text, or a value output when the string embeds values. */
+  const textNode = (parts: StringParts, loc: Loc): Node => {
+    const text = plainText(parts);
+    return text === undefined
+      ? { kind: "output", expr: stringExpr(parts, loc), loc }
+      : { kind: "text", value: text, loc };
   };
   const wordAt = (word: string): boolean =>
     source.startsWith(word, pos) && /[\s({]/.test(source[pos + word.length] ?? "");
@@ -118,14 +137,8 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
       return { kind: "output", expr: result.expr, loc };
     }
     if (source[pos] === '"') {
-      const string = readString(source, pos, true);
-      if (string === undefined) {
-        report("syntax/string", "the string is not closed", pos);
-        pos = source.length;
-        return undefined;
-      }
-      pos = string.end;
-      return { kind: "text", value: string.value, loc };
+      const parts = readText();
+      return parts === undefined ? undefined : textNode(parts, loc);
     }
     const type = structAt();
     if (type === "object" || type === "array") {
@@ -155,24 +168,26 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
       const begin = pos;
       const loc: Loc = locate(begin);
       if (c === '"') {
-        const string = readString(source, pos, true);
-        if (string === undefined) {
-          report("syntax/string", "unclosed string", pos);
-          pos = source.length;
-          return nodes;
-        }
-        const { value } = string;
-        pos = string.end;
+        const parts = readText();
+        if (parts === undefined) continue;
         let p = pos;
         while (source[p] === " " || source[p] === "\t") p++;
         if (form() === "data" && source[p] === ":") {
+          const key = plainText(parts);
+          if (key === undefined) {
+            report(
+              "syntax/embed",
+              "a key cannot embed a value; write `\\{` for a literal `{` in a key",
+              begin,
+            );
+          }
           pos = p + 1;
           const entryValue = parseValue(depth);
           if (entryValue !== undefined)
-            nodes.push({ kind: "entry", key: value, value: entryValue, loc });
+            nodes.push({ kind: "entry", key: key ?? "", value: entryValue, loc });
           continue;
         }
-        nodes.push({ kind: "text", value, loc });
+        nodes.push(textNode(parts, loc));
       } else if (c === "=") {
         const result = parseExpr(source, pos + 1, locate);
         if (!result.ok) {

@@ -45,23 +45,29 @@ export const lineEnd = (source: string, pos: number): number => {
   return end === -1 ? source.length : end;
 };
 
+/** Returns whether a backslash followed by `c` is an escape (`\"`, `\\`, or `\{`). */
+export const isEscaped = (c: string | undefined): boolean => c === '"' || c === "\\" || c === "{";
+
 /**
- * Reads a string whose opening `"` is at `start`. `\"` stands for `"` and `\\` for `\`; any other
- * backslash is kept. Returns `undefined` if the string is not closed, or if `multiline` is false
- * and a newline comes first. `end` is the offset after the closing `"`.
+ * Reads a string whose opening `"` is at `start`, without embedded values. `\"`, `\\`, and `\{`
+ * stand for `"`, `\`, and `{`; any other backslash is kept. Returns `undefined` if the string is
+ * not closed, or if `multiline` is false and a newline comes first. `end` is the offset after the
+ * closing `"`, and `brace` is true when the string has a `{` written without a backslash.
  */
 export const readString = (
   source: string,
   start: number,
   multiline: boolean,
-): { readonly value: string; readonly end: number } | undefined => {
+): { readonly value: string; readonly end: number; readonly brace: boolean } | undefined => {
   let value = "";
+  let brace = false;
   let from = start + 1;
   for (let p = from; p < source.length; p++) {
     const c = source[p];
-    if (c === '"') return { value: value + source.slice(from, p), end: p + 1 };
+    if (c === '"') return { value: value + source.slice(from, p), end: p + 1, brace };
     if (c === "\n" && !multiline) return undefined;
-    if (c === "\\" && (source[p + 1] === '"' || source[p + 1] === "\\")) {
+    if (c === "{") brace = true;
+    if (c === "\\" && isEscaped(source[p + 1])) {
       value += source.slice(from, p);
       from = p + 1;
       p++;

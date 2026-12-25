@@ -68,6 +68,26 @@ const CASES: readonly Case[] = [
     bad: 'a(title="{title}") { }',
     good: "a(title=title) { }",
   },
+  { code: "syntax/embed", bad: 'p(data-x="{ a: 1 }") { }', good: 'p(data-x="\\{ a: 1 }") { }' },
+  { code: "syntax/embed", bad: 'p { "a {title b" }', good: 'p { "a {title} b" }' },
+  {
+    code: "syntax/embed",
+    bad: 'object { "k{count}": "v" }',
+    good: 'object { "k": "v{count}" }',
+    options: { format: "json" },
+  },
+  { code: "type/embed", bad: 'p(title="tags: {tags}") { }', good: 'p(title="n: {count}") { }' },
+  { code: "type/embed", bad: 'p { "body: {body}" }', good: 'p { "body: " =body }' },
+  {
+    code: "type/nullable",
+    bad: 'p(title="t: {optTitle}") { }',
+    good: 'p(title="t: {optTitle ?? "-"}") { }',
+  },
+  {
+    code: "type/url-required",
+    bad: 'a(href="/tags/{title}") { }',
+    good: 'a(href="#tag-{title}") { }',
+  },
   // Structure
   { code: "structure/unclosed", bad: "p { ", good: "p { }" },
   { code: "structure/stray-close", bad: "p { } }", good: "p { }" },

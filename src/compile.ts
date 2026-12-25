@@ -24,6 +24,7 @@ import { ownValue } from "./own.ts";
 import { CSS_URL_ATTRIBUTES, URL_ATTRIBUTES, URL_LIST_ATTRIBUTES } from "./url.ts";
 import {
   LOOP_SCHEMA,
+  concatSchema,
   createTypeKey,
   literalSchema,
   STRING_SCHEMA,
@@ -175,6 +176,14 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
           e: { k: "cond", t: t.e, a: a.e, b: b.e },
           schema: coalesceSchema(a.schema, b.schema),
           cost: t.cost + a.cost + b.cost,
+        };
+      }
+      case "concat": {
+        const parts = expr.parts.map((part) => compileExpr(part, env, facts));
+        return {
+          e: { k: "cat", parts: parts.map((part) => part.e) },
+          schema: concatSchema(expr),
+          cost: parts.reduce((sum, part) => sum + part.cost, 0),
         };
       }
       case "literal":
@@ -404,7 +413,12 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
       } else {
         const value = compileExpr(attr.value.expr, env, valueFacts);
         const esc = escapeFor(name);
-        if (isPlain(attr.value.expr, value.schema)) {
+        if (attr.value.expr.kind === "concat" && esc === Escape.attr) {
+          // The text between the values is static, so it joins the markup around it.
+          pushText(ops, ` ${attr.name}="`);
+          compileParts(attr.value.expr, env, valueFacts, ops, Escape.attr);
+          pushText(ops, '"');
+        } else if (isPlain(attr.value.expr, value.schema)) {
           pushText(ops, ` ${attr.name}="`);
           pushOp(ops, { k: "out", e: value.e, esc }, value.cost);
           pushText(ops, '"');
@@ -422,6 +436,24 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
       }
       const test = compileExpr(when, env, facts);
       pushOp(out, { k: "if", t: test.e, consequent: ops, alternate: [] }, test.cost);
+    }
+  };
+
+  /** Outputs the parts of a string with embedded values one by one, with the text as static markup. */
+  const compileParts = (
+    expr: Extract<Expr, { kind: "concat" }>,
+    env: Env,
+    facts: Facts,
+    out: Op[],
+    esc: Escape,
+  ): void => {
+    for (const part of expr.parts) {
+      if (part.kind === "literal" && typeof part.value === "string") {
+        pushText(out, escapeStatic(part.value, esc === Escape.attr));
+        continue;
+      }
+      const { e, cost } = compileExpr(part, env, facts);
+      pushOp(out, { k: "out", e, esc }, cost);
     }
   };
 
@@ -501,6 +533,10 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         }
         if (node.expr.kind === "binary" && node.expr.op === "??") {
           compileCoalesceOutput(node.expr, env, facts, out);
+          return;
+        }
+        if (node.expr.kind === "concat") {
+          compileParts(node.expr, env, facts, out, Escape.text);
           return;
         }
         const { e, schema, cost } = compileExpr(node.expr, env, facts);
