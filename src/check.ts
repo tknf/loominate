@@ -10,6 +10,7 @@ import type { Program } from "./ir.ts";
 import { BUILTIN_FORMATS, HTML_FORMAT, resolveFormat, type OutputFormat } from "./formats.ts";
 import { checkStructure } from "./structure.ts";
 import { placementsIn } from "./nesting.ts";
+import { createExpansion, isSlotOutput, SLOT, usesSlot } from "./slot.ts";
 import type { SharedSources } from "./shared.ts";
 import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
 import { ownValue } from "./own.ts";
@@ -98,6 +99,8 @@ type Binding = {
   readonly schema: JsonSchema;
   /** True for `loop` inside `each`. `loop` only allows property access and cannot be passed as a value. */
   readonly loop?: boolean;
+  /** True for `slot` inside a component: the content the component is placed with. */
+  readonly slot?: boolean;
 };
 type Scope = ReadonlyMap<string, Binding>;
 
@@ -145,6 +148,11 @@ const isResourceAttribute = (tag: string, name: string): boolean =>
   ((name === "href" || name === "xlink:href") && !LINK_ELEMENTS.has(tag));
 
 const NUMBER_SCHEMA: JsonSchema = { type: "number", description: "number" };
+const SLOT_BINDING: Binding = {
+  id: SLOT,
+  schema: { description: "content passed to the component" },
+  slot: true,
+};
 const BOOLEAN_SCHEMA: JsonSchema = { type: "boolean", description: "boolean" };
 const COMPARE_OPS = new Set(["<", "<=", ">", ">="]);
 const SCALAR_KINDS = new Set(["string", "number", "boolean"]);
@@ -215,6 +223,8 @@ export const checkAndCompile = (
   }
 
   const definedComponents = new Map<string, Extract<Node, { kind: "component" }>>();
+  /** Names of the components that output the content they are placed with. */
+  const slotComponents = new Set<string>();
   for (const node of nodes) {
     if (node.kind !== "component") continue;
     if (!/^[A-Z][A-Za-z0-9]*$/.test(node.name)) {
@@ -234,8 +244,24 @@ export const checkAndCompile = (
         );
       } else if (propNames.has(prop)) {
         report("component/duplicate-prop", `duplicate prop \`${prop}\``, node.loc);
+      } else if (prop === SLOT) {
+        report(
+          "component/reserved-prop",
+          "`slot` is the content passed to a component, so it cannot be the name of a prop",
+          node.loc,
+        );
       }
       propNames.add(prop);
+    }
+    if (usesSlot(node.body)) {
+      slotComponents.add(node.name);
+      if (node.depth !== undefined) {
+        report(
+          "component/recursive-slot",
+          `${node.name} places itself, so it cannot output content with \`=slot\`; wrap it in another component that takes the content`,
+          node.loc,
+        );
+      }
     }
     if (
       definedComponents.has(node.name) ||
@@ -245,6 +271,7 @@ export const checkAndCompile = (
     }
     definedComponents.set(node.name, node);
   }
+  const limits: Limits = { ...DEFAULT_LIMITS, ...options.limits };
   const used = new Set<string>();
   let nextId = 0;
   /**
@@ -254,41 +281,38 @@ export const checkAndCompile = (
   const walkedComponents = new Set<string>();
   let instantiated = 0;
   let instantiationReported = false;
-  const sizes = new Map<string, number>();
   /**
-   * Cost of checking a component body once: count of body nodes, attributes, expression
-   * values/operators/filters, plus the number of props.
+   * Cost of checking and compiling a component body once: count of body nodes, attributes,
+   * expression values/operators/filters, plus the number of props. Content passed to a component
+   * inside the body counts once for each place it is output.
    */
-  const sizeOf = (definition: Extract<Node, { kind: "component" }>): number => {
-    const known = sizes.get(definition.name);
-    if (known !== undefined) return known;
-    const count = (list: readonly Node[]): number =>
-      list.reduce(
-        (sum, node) =>
-          sum +
-          1 +
-          (node.kind === "element"
-            ? node.attrs.reduce(
-                (n, a) => n + 1 + (a.value.kind === "expr" ? exprSize(a.value.expr) : 0),
-                0,
-              ) + count(node.children)
-            : node.kind === "if"
-              ? exprSize(node.test) + count(node.consequent) + count(node.alternate)
-              : node.kind === "each"
-                ? exprSize(node.list) + count(node.body) + count(node.alternate)
-                : node.kind === "output"
-                  ? exprSize(node.expr)
-                  : node.kind === "struct"
-                    ? count(node.children)
-                    : node.kind === "entry" || node.kind === "let"
-                      ? count([node.value])
-                      : 0),
-        0,
-      );
-    const size = definition.props.length + count(definition.body);
-    sizes.set(definition.name, size);
-    return size;
-  };
+  const costOf = (node: Node): number =>
+    node.kind === "element"
+      ? node.attrs.reduce(
+          (n, a) => n + 1 + (a.value.kind === "expr" ? exprSize(a.value.expr) : 0),
+          1,
+        )
+      : node.kind === "if"
+        ? 1 + exprSize(node.test)
+        : node.kind === "each"
+          ? 1 + exprSize(node.list)
+          : node.kind === "output"
+            ? 1 + exprSize(node.expr)
+            : 1;
+  const bodyCost = createExpansion(definedComponents, costOf);
+  const sizeOf = (definition: Extract<Node, { kind: "component" }>): number =>
+    definition.props.length + bodyCost.ofComponent(definition.name);
+  // Outside components, the content written out at each `=slot` is work the template itself does
+  // not show, so it counts toward the same limit as the component bodies.
+  instantiated = bodyCost.ofList(nodes) - createExpansion(new Map(), costOf).ofList(nodes);
+  if (!(instantiated <= limits.ops)) {
+    report(
+      "limit/ops",
+      `writing out the content passed to components exceeds the limit of ${limits.ops}; pass less content or output it in fewer places`,
+      { line: 1, column: 1 },
+    );
+    instantiationReported = true;
+  }
   /** Names of components whose body has been checked. Unplaced components are checked afterward. */
   const placedComponents = new Set<string>();
   const typeKey = createTypeKey();
@@ -551,10 +575,24 @@ export const checkAndCompile = (
         first,
         new Map([...scope].map(([name, { schema }]) => [name, schema])),
       );
-      const hint = closestName(first, [...scope.keys()]);
+      const closest = closestName(first, [...scope.keys()]);
+      const hint =
+        scope.get(SLOT)?.slot === true && (first === "children" || first === "content")
+          ? "the content passed to a component is written as `=slot`"
+          : closest === undefined
+            ? undefined
+            : `did you mean \`${closest}\`?`;
       report(
         "type/unknown-field",
-        `\`${first}\` is not in the schema${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
+        `\`${first}\` is not in the schema${hint === undefined ? "" : `; ${hint}`}`,
+        expr.loc,
+      );
+      return undefined;
+    }
+    if (binding.slot === true) {
+      report(
+        "component/slot-use",
+        "`slot` is the content passed to the component; write `=slot` on its own where the content goes",
         expr.loc,
       );
       return undefined;
@@ -897,6 +935,14 @@ export const checkAndCompile = (
     report,
   };
 
+  const reportSlotForm = (loc: Loc): void => {
+    report(
+      "component/slot-form",
+      "content can be passed to a component only in a format of the element tree form; pass values via props",
+      loc,
+    );
+  };
+
   /** Checks `let` and returns the scope of the nodes after it. */
   const checkLet = (node: Extract<Node, { kind: "let" }>, scope: Scope, guards: Guards): Scope => {
     if (scope.has(node.name) || node.name === "loop") {
@@ -933,6 +979,10 @@ export const checkAndCompile = (
           scope = checkLet(node, scope, guards);
           break;
         case "output":
+          if (isSlotOutput(node) && scope.get(SLOT)?.slot === true) {
+            if (format.base !== "tree") reportSlotForm(node.loc);
+            break;
+          }
           checkOutput(node.expr, scope, guards);
           break;
         case "struct":
@@ -1194,7 +1244,7 @@ export const checkAndCompile = (
       if (node.children.length > 0) {
         report(
           "component/children",
-          "components cannot have children; pass values via props",
+          `${node.tag} is rendered by the platform and cannot take content; pass values via props`,
           node.loc,
         );
       }
@@ -1234,13 +1284,21 @@ export const checkAndCompile = (
       }
     }
     if (node.children.length > 0) {
-      report(
-        "component/children",
-        "components cannot have children; pass values via props",
-        node.loc,
-      );
+      if (format.base !== "tree") reportSlotForm(node.loc);
+      else {
+        if (!slotComponents.has(node.tag)) {
+          report(
+            "component/no-slot",
+            `${node.tag} does not output content; write \`=slot\` in its body where the content goes`,
+            node.loc,
+          );
+        }
+        // The content is written here, so it sees the names of this place, not of the component.
+        walk(node.children, scope, guards, componentStack);
+      }
     }
     const inner = new Map(commonScope);
+    inner.set(SLOT, SLOT_BINDING);
     const innerGuards = new Set<string>();
     const propSchemas = new Map<string, TypedValue>();
     for (const attr of node.attrs) {
@@ -1313,8 +1371,22 @@ export const checkAndCompile = (
     ]);
   };
 
-  const limits: Limits = { ...DEFAULT_LIMITS, ...options.limits };
   checkShape(nodes, limits, report);
+  // Content passed to a component is written out at each `=slot`, so count it where it is output.
+  const expansion = createExpansion(definedComponents, (node) =>
+    node.kind === "element" || node.kind === "struct" ? 1 : 0,
+  );
+  const expanded = [...definedComponents.keys()].reduce(
+    (sum, name) => sum + expansion.ofComponent(name),
+    expansion.ofList(nodes),
+  );
+  if (!(expanded <= limits.nodes) && !diagnostics.some((d) => d.code === "limit/nodes")) {
+    report(
+      "limit/nodes",
+      `element and component placement count exceeds the limit of ${limits.nodes} when content passed to components is counted at each \`=slot\`; pass less content or output it in fewer places`,
+      { line: 1, column: 1 },
+    );
+  }
   checkComponentNesting(nodes, definedComponents, limits.depth, report);
   if (format.base !== "tree") checkStructure(nodes, format.base, report);
   if (format.rules !== undefined) diagnostics.push(...format.rules(nodes));
@@ -1324,6 +1396,7 @@ export const checkAndCompile = (
     if (placedComponents.has(definition.name)) continue;
     placedComponents.add(definition.name);
     const inner = new Map(commonScope);
+    inner.set(SLOT, SLOT_BINDING);
     for (const prop of definition.props) {
       inner.set(prop, { id: `${prop}#${nextId++}`, schema: { description: "unknown" } });
     }

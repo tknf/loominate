@@ -127,9 +127,9 @@ describe("completeTemplate", () => {
     expect(labelsAt('if block.type == "text" { p { =block.^ } }')).toEqual(["type", "body"]);
   });
 
-  test("a component body sees its props and the common values", () => {
+  test("a component body sees its props, the common values, and its content", () => {
     expect(labelsAt("component Card(work) { p { =^ } }\neach w in works { Card(work=w) }")).toEqual(
-      ["site", "work"],
+      ["site", "slot", "work"],
     );
     expect(
       labelsAt("component Card(work) { p { =work.^ } }\neach w in works { Card(work=w) }"),

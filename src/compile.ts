@@ -11,6 +11,7 @@ import {
 } from "./formats.ts";
 import { BOOLEAN_ATTRIBUTES, isComponentTag } from "./html.ts";
 import { letSchema, letStringSchema, type LetHooks } from "./let-schema.ts";
+import { isSlotOutput, SLOT } from "./slot.ts";
 import {
   Escape,
   IR_VERSION,
@@ -43,6 +44,8 @@ type Binding = {
   readonly schema: JsonSchema | undefined;
   /** Loop slot index when this binding represents `loop`. */
   readonly loopSlot?: number;
+  /** True for `slot` inside a component: the content the component is placed with. */
+  readonly slot?: boolean;
 };
 type Env = ReadonlyMap<string, Binding>;
 /** Set of facts learned from conditions. Narrows discriminated variants using the same rules as the checker. */
@@ -266,6 +269,23 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
 
   /** Number of enclosing `let` values. Inside one, structures build values instead of output. */
   let letDepth = 0;
+  /** Content passed to a component, with the names of the place it was written in. */
+  type Content = {
+    readonly nodes: readonly Node[];
+    readonly env: Env;
+    readonly facts: Facts;
+    /** The content of the component the nodes were written in. `=slot` inside them outputs it. */
+    readonly outer: Content | undefined;
+    /** The components being written out around the place the nodes were written in. */
+    readonly inlining: ReadonlySet<string>;
+  };
+  /** The content of the component whose body is being compiled. */
+  let content: Content | undefined;
+  /**
+   * Components whose body is being written out for a placement with content. A checked template
+   * never places such a component inside its own body; this keeps unchecked input from looping.
+   */
+  let inlining: ReadonlySet<string> = new Set();
   /** The base form for the current node: `let` values always use the data form. */
   const baseNow = (): OutputFormat["base"] => (letDepth > 0 ? "data" : format.base);
 
@@ -504,6 +524,18 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         compileLet(node, env, facts, out);
         return;
       case "output": {
+        if (isSlotOutput(node) && env.get(SLOT)?.slot === true) {
+          // The content is compiled with the names of the place it was written in.
+          const passed = content;
+          if (passed === undefined) return;
+          const around = inlining;
+          content = passed.outer;
+          inlining = passed.inlining;
+          compileList(passed.nodes, passed.env, passed.facts, out);
+          content = passed;
+          inlining = around;
+          return;
+        }
         const base = baseNow();
         if (node.expr.kind === "cond") {
           // Each branch is output as its own value, like an `if` block.
@@ -605,6 +637,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
 
   const commonEnv = (): Map<string, Binding> => {
     const env = new Map<string, Binding>();
+    env.set(SLOT, { id: SLOT, e: { k: "lit", value: null }, schema: undefined, slot: true });
     for (const name of options.common ?? []) {
       const binding = rootEnv.get(name);
       if (binding !== undefined) env.set(name, binding);
@@ -643,9 +676,32 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         facts,
       ),
     );
+    const schemas = args.map((a) => a.schema);
+    if (node.children.length > 0 && !inlining.has(definition.name)) {
+      // A placement with content writes the body out here, so `=slot` can output the content
+      // with the names of this place. Each placement gets its own slots for the props.
+      const inner = commonEnv();
+      definition.props.forEach((prop, i) => {
+        const slot = slots++;
+        const arg = args[i];
+        if (arg !== undefined) pushOp(out, { k: "lv", slot, e: arg.e }, arg.cost);
+        inner.set(prop, {
+          id: `${prop}#${nextId++}`,
+          e: { k: "v", v: { root: slot, keys: [] } },
+          schema: schemas[i],
+        });
+      });
+      const outer = content;
+      const around = inlining;
+      content = { nodes: node.children, env, facts, outer, inlining: around };
+      inlining = new Set([...around, definition.name]);
+      compileList(definition.body, inner, NO_FACTS, out);
+      inlining = around;
+      content = outer;
+      return;
+    }
     // Self-placements inside the body are restricted by the checker to the same prop types.
     // Non-recursive components use a depth limit of 1.
-    const schemas = args.map((a) => a.schema);
     const indexKey = `${definition.name}(${schemas.map(typeKey).join(",")})`;
     let index = compiling.get(definition.name) ?? componentIndex.get(indexKey);
     if (index === undefined) {
@@ -672,7 +728,11 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
       };
       components.push(placeholder);
       const body: Op[] = [];
+      // This body is shared by every placement without content, so `=slot` outputs nothing.
+      const outer = content;
+      content = undefined;
       compileList(definition.body, inner, NO_FACTS, body);
+      content = outer;
       compiling.delete(definition.name);
       components[index] = { ...placeholder, slotEnd: slots, body };
     }
