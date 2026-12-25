@@ -193,6 +193,45 @@ describe("limits of the check", () => {
     expect(problem).toMatch(/is nested too deeply to check$/);
   });
 
+  test("data nested less deeply is checked through its kinds", () => {
+    const union: JsonSchema = {
+      description: "node",
+      anyOf: [
+        {
+          type: "object",
+          properties: { kind: { const: "a" }, child: { $ref: "#/$defs/node" } },
+          required: ["kind"],
+        },
+        {
+          type: "object",
+          properties: { kind: { const: "b" }, child: { $ref: "#/$defs/node" } },
+          required: ["kind"],
+        },
+      ],
+    };
+    const root: JsonSchema = {
+      type: "object",
+      description: "root",
+      properties: { node: { $ref: "#/$defs/node" } },
+      $defs: { node: union },
+    };
+    let node: unknown = { kind: "a" };
+    for (let i = 0; i < 150; i++) node = { kind: i % 2 === 0 ? "b" : "a", child: node };
+    expect(validateData(root, { node })).toEqual([]);
+  });
+
+  test("a choice that includes itself is not followed without end", () => {
+    const loop: JsonSchema = {
+      type: "object",
+      description: "root",
+      properties: { a: { $ref: "#/$defs/loop" } },
+      $defs: { loop: { description: "loop", anyOf: [{ $ref: "#/$defs/loop" }] } },
+    };
+    expect(validateData(loop, { a: 1 })).toEqual([
+      { path: "$.a", message: "is nested too deeply to check" },
+    ]);
+  });
+
   test("a definition the checker rejects gives no problems", () => {
     const broken: unknown = { type: 3 };
     expect(validateData(broken as JsonSchema, { a: 1 })).toEqual([]);

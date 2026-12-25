@@ -7,6 +7,8 @@ export type DataProblem = { readonly path: string; readonly message: string };
 
 /** Data nested deeper than this is not checked further, so the check does not overflow the stack. */
 const MAX_DEPTH = 200;
+/** An `anyOf` nested deeper than this in other `anyOf`s, as one that includes itself is, is not followed. */
+const MAX_CHOICES = 50;
 /** The number of values one check visits. Data larger than this is reported and not checked further. */
 const MAX_VISITS = 1_000_000;
 
@@ -60,8 +62,11 @@ const check = (
   path: string,
   depth: number,
   state: State,
+  choices = 0,
 ): Found[] => {
-  if (depth > MAX_DEPTH) return [{ path, message: "is nested too deeply to check" }];
+  if (depth > MAX_DEPTH || choices > MAX_CHOICES) {
+    return [{ path, message: "is nested too deeply to check" }];
+  }
   if (++state.visits > MAX_VISITS) return [{ path, message: "the data is too large to check" }];
   if (schema.anyOf !== undefined && schema.anyOf.length > 0) {
     let best: Found[] | undefined;
@@ -69,7 +74,7 @@ const check = (
     /** The types of the members, while every member refuses the value by its type. */
     let types: string[] | undefined = [];
     for (const member of schema.anyOf) {
-      const found = check(member, value, path, depth + 1, state);
+      const found = check(member, value, path, depth, state, choices + 1);
       if (found.length === 0) return [];
       const [first] = found;
       const refused = first?.path === path && first.types !== undefined ? first.types : undefined;
