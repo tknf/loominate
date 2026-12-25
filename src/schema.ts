@@ -1,5 +1,6 @@
 import type { Diagnostic, Expr, Literal } from "./ast.ts";
 import { ownValue } from "./own.ts";
+import { EXTERNAL_URL, SAFE_URL, normalizeUrl } from "./url.ts";
 
 /** Subset of JSON Schema (Draft 2020-12) accepted by Loominate. */
 export type JsonSchema = {
@@ -514,15 +515,32 @@ export const LOOP_SCHEMA: JsonSchema = {
 /** Schema for literal string values passed as quoted component props. */
 export const STRING_SCHEMA: JsonSchema = { type: "string", description: "string" };
 
+const RELATIVE_URL_SCHEMA: JsonSchema = {
+  type: "string",
+  format: "uri",
+  description: "relative URL written in the template",
+};
+
+/**
+ * Type of a string written in a template: a literal in an expression, a string in a `let` value,
+ * or a quoted prop. A relative URL has the type of a URL, so it can be passed on to a URL
+ * attribute like a quoted URL attribute value. Absolute URLs must come from data fields with
+ * `format: "uri"`.
+ */
+export const writtenStringSchema = (value: string): JsonSchema => {
+  const url = normalizeUrl(value);
+  return SAFE_URL.test(url) && !EXTERNAL_URL.test(url) && !/^mailto:/i.test(url)
+    ? RELATIVE_URL_SCHEMA
+    : STRING_SCHEMA;
+};
+
 /** Schema for a literal value. Shared by checker and compiler. */
 export const literalSchema = (value: Literal): JsonSchema =>
   value === null
     ? { type: "null" }
-    : {
-        type:
-          typeof value === "number" ? "number" : typeof value === "boolean" ? "boolean" : "string",
-        description: "literal",
-      };
+    : typeof value === "string"
+      ? writtenStringSchema(value)
+      : { type: typeof value === "number" ? "number" : "boolean", description: "literal" };
 
 /** Typed value where `nullable` is tracked by expression/control-flow analysis rather than the schema alone. */
 export type TypedValue = { readonly schema: JsonSchema; readonly nullable: boolean };

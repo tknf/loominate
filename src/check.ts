@@ -1,5 +1,5 @@
 import type { Attr, Diagnostic, Expr, Loc, Node } from "./ast.ts";
-import { letSchema, letStringSchema, type LetHooks } from "./let-schema.ts";
+import { letSchema, type LetHooks } from "./let-schema.ts";
 import { FOREIGN_FILTERS, FOREIGN_WORDS } from "./hints.ts";
 import { FORBIDDEN_ELEMENTS, KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
 import { BUILTIN_FILTERS, toFilterDefinition, type PlatformFilter } from "./filters.ts";
@@ -28,7 +28,8 @@ import {
   LOOP_SCHEMA,
   validateSchema,
   literalSchema,
-  STRING_SCHEMA,
+  mergeSchemas,
+  writtenStringSchema,
   concatSchema,
   createTypeKey,
   describe,
@@ -751,16 +752,14 @@ export const checkAndCompile = (
         expr.loc,
       );
     }
-    // Props use the type of the first operand in the component body, so formats must match.
+    // Operands with different formats give a value without a format, which is always safe: a
+    // value passed on is not accepted where a format is required, such as a URL attribute.
     // Attribute positions check each operand's format in `checkPosition`.
-    if (position === "prop" && values.some((v) => v.schema.format !== first.schema.format)) {
-      report(
-        "type/coalesce-format",
-        "`??` operands passed as props cannot mix different `format` values",
-        expr.loc,
-      );
-    }
-    return extendDescribed(first, { nullable, key: "" });
+    const other = values.find(
+      (v) => v.kind === first.kind && v.schema.format !== first.schema.format,
+    );
+    const merged = other === undefined ? undefined : mergeSchemas(first.schema, other.schema);
+    return extendDescribed(merged === undefined ? first : describe(merged), { nullable, key: "" });
   };
 
   /**
@@ -865,9 +864,7 @@ export const checkAndCompile = (
     }
     for (const { type } of resolved) {
       const sameKind =
-        type.kind === first.kind &&
-        (SCALAR_KINDS.has(type.kind) || type.schema === first.schema) &&
-        type.schema.format === first.schema.format;
+        type.kind === first.kind && (SCALAR_KINDS.has(type.kind) || type.schema === first.schema);
       if (!sameKind) {
         report(
           "type/conditional-kind",
@@ -885,7 +882,11 @@ export const checkAndCompile = (
         return undefined;
       }
     }
-    return extendDescribed(first, { nullable, key: "" });
+    // Values with different formats give a value without a format, which is always safe: it is
+    // not accepted where a format is required, such as a URL attribute.
+    const other = resolved.find(({ type }) => type.schema.format !== first.schema.format)?.type;
+    const merged = other === undefined ? undefined : mergeSchemas(first.schema, other.schema);
+    return extendDescribed(merged === undefined ? first : describe(merged), { nullable, key: "" });
   };
 
   /**
@@ -954,7 +955,7 @@ export const checkAndCompile = (
     }
     const schema =
       node.value.kind === "output"
-        ? (letStringSchema(node.value.expr) ?? valueSchema(node.value.expr, scope, guards))
+        ? valueSchema(node.value.expr, scope, guards)
         : letSchema(node.value, { scope, guards }, letHooks);
     const inner = new Map(scope);
     inner.set(node.name, {
@@ -1308,8 +1309,9 @@ export const checkAndCompile = (
       }
       const id = `${attr.name}#${nextId++}`;
       if (attr.value.kind === "static") {
-        inner.set(attr.name, { id, schema: STRING_SCHEMA });
-        propSchemas.set(attr.name, { schema: STRING_SCHEMA, nullable: false });
+        const written = writtenStringSchema(attr.value.value);
+        inner.set(attr.name, { id, schema: written });
+        propSchemas.set(attr.name, { schema: written, nullable: false });
         continue;
       }
       const described = resolve(attr.value.expr, scope, guards, "prop");

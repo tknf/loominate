@@ -1165,11 +1165,14 @@ describe("review 8 findings", () => {
     expect(renderOk("each x in items { =loop.index }", schema, { items: ["a", "b"] })).toBe("12");
   });
 
-  test("disallows mixing different formats in ?? passed as props", () => {
+  test("?? operands with different formats give a value without a format", () => {
     const schema = schemaOf({ u: nullable(uri()), s: str() });
+    // The value may be a plain string, so it is not accepted as a URL where it is passed on.
     expect(setup('component C(x) { a(href=x) { "go" } } C(x=u ?? s)', schema).codes).toEqual([
-      "type/coalesce-format",
+      "type/url-required",
     ]);
+    expect(setup('component C(x) { p(title=x) { "go" } } C(x=u ?? s)', schema).codes).toEqual([]);
+    expect(setup('component C(x) { a(href=x) { "go" } } C(x=u ?? "/")', schema).codes).toEqual([]);
   });
 
   test("disallows type keywords alongside anyOf", () => {

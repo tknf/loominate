@@ -1,31 +1,11 @@
 import type { Expr, Loc, Node } from "./ast.ts";
-import { describe, mergeSchemas, withNull, STRING_SCHEMA, type JsonSchema } from "./schema.ts";
-import { EXTERNAL_URL, SAFE_URL, normalizeUrl } from "./url.ts";
-
-const RELATIVE_URL_SCHEMA: JsonSchema = {
-  type: "string",
-  format: "uri",
-  description: "relative URL written in the template",
-};
-
-/**
- * Type of a string written in a `let` value. A relative URL can be used in URL attributes, like a
- * quoted URL attribute value. Absolute URLs must come from data fields with `format: "uri"`.
- */
-const stringSchema = (value: string): JsonSchema => {
-  const url = normalizeUrl(value);
-  return SAFE_URL.test(url) && !EXTERNAL_URL.test(url) && !/^mailto:/i.test(url)
-    ? RELATIVE_URL_SCHEMA
-    : STRING_SCHEMA;
-};
-
-/**
- * Type of a `let` value that is a string literal alone, such as `let base = "/books"`, or
- * `undefined` for any other expression. The string has the same type as one written inside
- * `object { }` or `array { }`.
- */
-export const letStringSchema = (expr: Expr): JsonSchema | undefined =>
-  expr.kind === "literal" && typeof expr.value === "string" ? stringSchema(expr.value) : undefined;
+import {
+  describe,
+  mergeSchemas,
+  withNull,
+  writtenStringSchema,
+  type JsonSchema,
+} from "./schema.ts";
 
 type Struct = Extract<Node, { kind: "struct" }>;
 type Let = Extract<Node, { kind: "let" }>;
@@ -109,7 +89,7 @@ export const letSchema = <C>(
     for (const child of list) {
       switch (child.kind) {
         case "text":
-          add({ schema: stringSchema(child.value), max: 1 }, child.loc);
+          add({ schema: writtenStringSchema(child.value), max: 1 }, child.loc);
           break;
         case "output":
           add({ schema: hooks.value(child.expr, current), max: 1 }, child.loc);
@@ -174,7 +154,7 @@ export const letSchema = <C>(
           const value = child.value;
           const schema =
             value.kind === "text"
-              ? stringSchema(value.value)
+              ? writtenStringSchema(value.value)
               : value.kind === "output"
                 ? hooks.value(value.expr, current)
                 : value.kind === "struct"

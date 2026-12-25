@@ -413,3 +413,48 @@ describe("hints for syntax of other languages", () => {
     expect(messageOf("p { =count.length }")).toBe("`count` has no properties");
   });
 });
+
+describe("relative URLs written in a template", () => {
+  test("a string in an expression is a URL in a URL attribute", () => {
+    expect(renderOf('a(href=(if open then "/a" else "/b")) { }')).toBe('<a href="/a"></a>');
+    expect(renderOf('a(href=(if open then url else "/none")) { }')).toBe('<a href="/a"></a>');
+    expect(codesOf('a(href=note ?? "/none") { }')).toEqual(["type/url-required"]);
+    expect(renderOf('img(src=(if open then "/a.png" else "/b.png") alt="")')).toBe(
+      '<img src="/a.png" alt="">',
+    );
+  });
+
+  test("a quoted prop is a URL where the component passes it on", () => {
+    const source = 'component Link(to) { a(href=to) { =to } }\nLink(to="/books")';
+    expect(renderOf(source)).toBe('<a href="/books">/books</a>');
+    expect(codesOf('component Link(to) { a(href=to) { } }\nLink(to="https://x.test/")')).toEqual([
+      "type/url-required",
+    ]);
+  });
+
+  test("only relative URLs are accepted", () => {
+    for (const url of [
+      "https://x.test/",
+      "//x.test/a",
+      "/\\\\x.test/a",
+      "javascript:alert(1)",
+      "java\tscript:alert(1)",
+      " javascript:alert(1)",
+      "data:text/html,x",
+      "mailto:a@x.test",
+    ]) {
+      expect(codesOf(`a(href=(if open then "${url}" else "/b")) { }`)).toEqual([
+        "type/url-required",
+      ]);
+    }
+  });
+
+  test("a URL and a plain string may be mixed where no URL is required", () => {
+    expect(renderOf('let tone = "plain"\np(class=(if open then tone else title)) { }')).toBe(
+      '<p class="plain"></p>',
+    );
+    expect(codesOf('let to = "/a"\na(href=(if open then to else title)) { }')).toEqual([
+      "type/url-required",
+    ]);
+  });
+});

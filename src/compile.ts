@@ -10,7 +10,7 @@ import {
   type OutputFormat,
 } from "./formats.ts";
 import { BOOLEAN_ATTRIBUTES, isComponentTag } from "./html.ts";
-import { letSchema, letStringSchema, type LetHooks } from "./let-schema.ts";
+import { letSchema, type LetHooks } from "./let-schema.ts";
 import { isSlotOutput, SLOT } from "./slot.ts";
 import {
   Escape,
@@ -29,6 +29,7 @@ import {
   createTypeKey,
   literalSchema,
   STRING_SCHEMA,
+  writtenStringSchema,
   describe,
   isHtml,
   linkSchema,
@@ -317,7 +318,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     facts: Facts,
   ): JsonSchema | undefined =>
     node.value.kind === "output"
-      ? (letStringSchema(node.value.expr) ?? compileExpr(node.value.expr, env, facts).schema)
+      ? compileExpr(node.value.expr, env, facts).schema
       : letSchema(node.value, { env, facts }, letHooks);
 
   /** Compiles `let` and returns the environment of the nodes after it. */
@@ -649,7 +650,11 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     attr === undefined
       ? { e: { k: "lit", value: null }, schema: undefined, cost: 0 }
       : attr.value.kind === "static"
-        ? { e: { k: "lit", value: attr.value.value }, schema: STRING_SCHEMA, cost: 0 }
+        ? {
+            e: { k: "lit", value: attr.value.value },
+            schema: writtenStringSchema(attr.value.value),
+            cost: 0,
+          }
         : compileExpr(attr.value.expr, env, facts);
 
   const compileComponent = (
