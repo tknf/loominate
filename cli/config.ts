@@ -100,7 +100,8 @@ export const parseConfig = (value: unknown): Config => {
   };
 };
 
-const readJson = async (path: string): Promise<unknown> => {
+/** Reads a JSON file. */
+export const readJson = async (path: string): Promise<unknown> => {
   const text = await readFile(path, "utf8");
   try {
     const parsed: unknown = JSON.parse(text);

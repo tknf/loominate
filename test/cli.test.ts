@@ -180,6 +180,106 @@ describe("loominate fmt", () => {
   });
 });
 
+describe("loominate render", () => {
+  const setup = async (name: string, files: Readonly<Record<string, string>>): Promise<string> => {
+    const sub = join(dir, name);
+    await mkdir(sub);
+    await Promise.all(
+      Object.entries(files).map(([file, content]) => writeFile(join(sub, file), content)),
+    );
+    return sub;
+  };
+  const runIn = (cwd: string, args: readonly string[]) =>
+    spawnSync(process.execPath, [CLI, "render", ...args], { cwd, encoding: "utf8" });
+
+  test("writes the output of a template for the data of a file", async () => {
+    const sub = await setup("render-flags", {
+      "schema.json": JSON.stringify(SCHEMA),
+      "data.json": JSON.stringify({ title: "A & B" }),
+      "page.loom": "h1 { =title }",
+    });
+    const result = runIn(sub, ["page.loom", "--data", "data.json", "--schema", "schema.json"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("<h1>A &amp; B</h1>");
+  });
+
+  test("takes the view, the shared files, and the messages from the configuration", async () => {
+    const sub = await setup("render-config", {
+      "schema.json": JSON.stringify(SCHEMA),
+      "data.json": JSON.stringify({ title: "Ada" }),
+      "messages.json": JSON.stringify({ hello: "Hello, {name}!" }),
+      "kit.loom": "component Title(text) { h1 { =text } }",
+      "page.loom": 'Title(text="hello" | t(name=title))',
+      "loominate.config.json": JSON.stringify({
+        messages: "messages.json",
+        views: [{ files: ["page.loom"], schema: "schema.json", shared: ["kit.loom"] }],
+      }),
+    });
+    const result = runIn(sub, ["page.loom", "--data", "data.json"]);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe("<h1>Hello, Ada!</h1>");
+  });
+
+  test("writes another format as it is", async () => {
+    const sub = await setup("render-json", {
+      "schema.json": JSON.stringify(SCHEMA),
+      "data.json": JSON.stringify({ title: "Ada" }),
+      "page.loom": 'object { "name": =title }',
+    });
+    const result = runIn(sub, [
+      "page.loom",
+      "--data",
+      "data.json",
+      "--schema",
+      "schema.json",
+      "--format",
+      "json",
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual({ name: "Ada" });
+  });
+
+  test("prints the problems of a template and exits with 1", async () => {
+    const sub = await setup("render-bad", {
+      "schema.json": JSON.stringify(SCHEMA),
+      "data.json": JSON.stringify({ title: "Ada" }),
+      "page.loom": "h1 { =missing }",
+    });
+    const result = runIn(sub, ["page.loom", "--data", "data.json", "--schema", "schema.json"]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toMatch(/^page\.loom:1:7 type\/unknown-field /);
+  });
+
+  test("names the platform components that write nothing", async () => {
+    const sub = await setup("render-platform", {
+      "schema.json": JSON.stringify(SCHEMA),
+      "data.json": JSON.stringify({ title: "Ada" }),
+      "page.loom": "p { =title } Widget(id=title)",
+      "loominate.config.json": JSON.stringify({
+        platformComponents: { Widget: { props: ["id"] } },
+        views: [{ files: ["page.loom"], schema: "schema.json" }],
+      }),
+    });
+    const result = runIn(sub, ["page.loom", "--data", "data.json"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("<p>Ada</p>");
+    expect(result.stderr).toContain("Widget");
+  });
+
+  test("requires the data, one template, and a view", async () => {
+    const sub = await setup("render-usage", {
+      "schema.json": JSON.stringify(SCHEMA),
+      "data.json": JSON.stringify({ title: "Ada" }),
+      "page.loom": "h1 { =title }",
+      "loominate.config.json": JSON.stringify({ views: [{ files: [], schema: "schema.json" }] }),
+    });
+    expect(runIn(sub, ["page.loom"]).stderr).toContain("--data is required");
+    expect(runIn(sub, ["--data", "data.json"]).stderr).toContain("one template file");
+    const unlisted = runIn(sub, ["page.loom", "--data", "data.json"]);
+    expect(unlisted.status).toBe(2);
+    expect(unlisted.stderr).toContain("pass --schema");
+  });
+});
+
 describe("configuration", () => {
   test("rejects a view without a schema", () => {
     expect(() => parseConfig({ views: [{ files: ["a.loom"] }] })).toThrow("views[0].schema");

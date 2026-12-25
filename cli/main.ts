@@ -5,23 +5,41 @@ import { parseArgs } from "node:util";
 import {
   checkShared,
   checkTemplate,
+  compileTemplate,
   formatTemplate,
+  render,
+  RenderLimitError,
   type CheckOptions,
   type Diagnostic,
   type Node,
 } from "../src/index.ts";
-import { CONFIG_FILE, loadConfig, readSchema, readShared, type ResolvedView } from "./config.ts";
+import {
+  CONFIG_FILE,
+  loadConfig,
+  readJson,
+  readMessages,
+  readSchema,
+  readShared,
+  type ResolvedView,
+} from "./config.ts";
 import { startLanguageServer } from "./lsp.ts";
 
 const USAGE = `Usage:
   loominate check [--config <file>] [--json]
   loominate check <file> --schema <schema.json> [--format <name>] [--common <a,b>]
-                  [--shared <a.loom,b.loom>] [--json]
+                  [--shared <a.loom,b.loom>] [--messages <messages.json>] [--json]
+  loominate render <file> --data <data.json> [--config <file>]
+  loominate render <file> --data <data.json> --schema <schema.json> [--format <name>]
+                   [--common <a,b>] [--shared <a.loom,b.loom>] [--messages <messages.json>]
   loominate fmt [--config <file>] [--check] [<file> ...]
   loominate lsp [--config <file>]
 
 The first form checks every template listed in ${CONFIG_FILE}. With --json, the output
 includes the syntax tree and the diagnostics of each file.
+
+render checks one template and writes its output for the data of a JSON file. Without --schema,
+the template takes the view that lists it in ${CONFIG_FILE}. The data is not validated against
+the schema, and platform components write nothing.
 
 fmt formats the given files, or every template and shared file listed in ${CONFIG_FILE}.
 With --check, it changes nothing and exits with 1 if a file is not formatted.`;
@@ -76,6 +94,34 @@ const printResults = (results: readonly FileResult[], json: boolean): void => {
   );
 };
 
+type ViewFlags = {
+  readonly schema: string;
+  readonly format?: string;
+  readonly common?: string;
+  readonly shared?: string;
+  readonly messages?: string;
+};
+
+/** The view the command line describes for the given files. */
+const viewOf = async (files: readonly string[], flags: ViewFlags): Promise<ResolvedView> => {
+  const list = (value: string | undefined): string[] =>
+    (value ?? "").split(",").filter((item) => item !== "");
+  const sharedPaths = list(flags.shared).map((file) => resolve(file));
+  return {
+    files: files.map((file) => resolve(file)),
+    schemaPath: resolve(flags.schema),
+    sharedPaths,
+    options: {
+      schema: await readSchema(resolve(flags.schema)),
+      common: list(flags.common),
+      format: flags.format,
+      shared: await readShared(sharedPaths),
+      messages:
+        flags.messages === undefined ? undefined : await readMessages(resolve(flags.messages)),
+    },
+  };
+};
+
 const runCheck = async (args: readonly string[]): Promise<number> => {
   const { values, positionals } = parseArgs({
     args: [...args],
@@ -86,6 +132,7 @@ const runCheck = async (args: readonly string[]): Promise<number> => {
       format: { type: "string" },
       common: { type: "string" },
       shared: { type: "string" },
+      messages: { type: "string" },
       json: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -97,22 +144,7 @@ const runCheck = async (args: readonly string[]): Promise<number> => {
   let views: readonly ResolvedView[];
   if (positionals.length > 0) {
     if (values.schema === undefined) throw new Error("--schema is required when files are given");
-    const list = (value: string | undefined): string[] =>
-      (value ?? "").split(",").filter((item) => item !== "");
-    const sharedPaths = list(values.shared).map((file) => resolve(file));
-    views = [
-      {
-        files: positionals.map((file) => resolve(file)),
-        schemaPath: resolve(values.schema),
-        sharedPaths,
-        options: {
-          schema: await readSchema(resolve(values.schema)),
-          common: list(values.common),
-          format: values.format,
-          shared: await readShared(sharedPaths),
-        },
-      },
-    ];
+    views = [await viewOf(positionals, { ...values, schema: values.schema })];
   } else {
     views = await loadConfig(resolve(values.config ?? CONFIG_FILE));
   }
@@ -122,6 +154,83 @@ const runCheck = async (args: readonly string[]): Promise<number> => {
   const results = [...views.flatMap(checkSharedFiles), ...templates];
   printResults(results, values.json);
   return results.some((r) => r.diagnostics.length > 0) ? 1 : 0;
+};
+
+/**
+ * Renders one template with the data of a JSON file and writes the output. The view comes from
+ * `--schema`, or from the configuration file that lists the template.
+ */
+const runRender = async (args: readonly string[]): Promise<number> => {
+  const { values, positionals } = parseArgs({
+    args: [...args],
+    allowPositionals: true,
+    options: {
+      config: { type: "string" },
+      data: { type: "string" },
+      schema: { type: "string" },
+      format: { type: "string" },
+      common: { type: "string" },
+      shared: { type: "string" },
+      messages: { type: "string" },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+  if (values.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+  const [name, ...rest] = positionals;
+  if (name === undefined || rest.length > 0) throw new Error("render takes one template file");
+  if (values.data === undefined) throw new Error("--data is required");
+  const file = resolve(name);
+  let view: ResolvedView | undefined;
+  if (values.schema === undefined) {
+    const configPath = resolve(values.config ?? CONFIG_FILE);
+    view = (await loadConfig(configPath)).find((candidate) => candidate.files.includes(file));
+    if (view === undefined) {
+      throw new Error(
+        `${name} is not listed in ${relative(process.cwd(), configPath)}; pass --schema`,
+      );
+    }
+  } else {
+    view = await viewOf([name], { ...values, schema: values.schema });
+  }
+  const data = await readJson(resolve(values.data));
+  const result = compileTemplate(await readFile(file, "utf8"), view.options);
+  if (!result.ok) {
+    printResults([{ file, nodes: [], diagnostics: result.diagnostics }], false);
+    return 1;
+  }
+  // The command has no renderers of the platform, so their components write nothing.
+  const skipped = new Set<string>();
+  const platform = Object.fromEntries(
+    Object.keys(view.options.platformComponents ?? {}).map((component) => [
+      component,
+      (): string => {
+        skipped.add(component);
+        return "";
+      },
+    ]),
+  );
+  let output: string;
+  try {
+    output = render(result.program, data, {
+      platform,
+      context: { messages: view.options.messages },
+    });
+  } catch (error) {
+    if (!(error instanceof RenderLimitError)) throw error;
+    process.stderr.write(`${relative(process.cwd(), file)}: ${error.message}\n`);
+    return 1;
+  }
+  // The output is written as it is; a terminal gets a final newline so the prompt starts a line.
+  process.stdout.write(process.stdout.isTTY && !output.endsWith("\n") ? `${output}\n` : output);
+  if (skipped.size > 0) {
+    process.stderr.write(
+      `Platform components write nothing here: ${[...skipped].sort().join(", ")}\n`,
+    );
+  }
+  return 0;
 };
 
 const runFormat = async (args: readonly string[]): Promise<number> => {
@@ -171,6 +280,8 @@ const main = async (): Promise<number> => {
       return runCheck(args);
     case "fmt":
       return runFormat(args);
+    case "render":
+      return runRender(args);
     case "lsp": {
       const { values } = parseArgs({
         args,
