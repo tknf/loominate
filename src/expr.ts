@@ -1,6 +1,6 @@
 import { PARSE_LIMITS } from "./limits.ts";
 import type { Diagnostic, Expr, Literal, Loc } from "./ast.ts";
-import { readString } from "./source.ts";
+import { readString, skipSpace } from "./source.ts";
 
 export type ExprResult =
   | { readonly ok: true; readonly expr: Expr; readonly end: number }
@@ -32,8 +32,15 @@ export const parseExpr = (
   let nodes = 0;
   /** Number of open parentheses. Inside parentheses, an expression may span lines. */
   let parens = 0;
-  const isSpace = (c: string | undefined): boolean =>
-    c === " " || c === "\t" || (parens > 0 && (c === "\n" || c === "\r"));
+  /** Returns the offset after spaces and, inside parentheses, after newlines and comments. */
+  const skip = (from: number): number =>
+    parens > 0 ? skipSpace(source, from, true) : skipBlanks(from);
+  /** Outside parentheses a comment ends the expression, so only spaces and tabs are skipped. */
+  const skipBlanks = (from: number): number => {
+    let p = from;
+    while (source[p] === " " || source[p] === "\t") p++;
+    return p;
+  };
   /** Count values, `not`, and filters in an expression and abort when the limit is exceeded. */
   const count = (): void => {
     nodes += 1;
@@ -46,13 +53,12 @@ export const parseExpr = (
   };
 
   const skipSpaces = (): void => {
-    while (isSpace(source[pos])) pos++;
+    pos = skip(pos);
   };
 
   /** Peek the next word after whitespace without advancing `pos`. Returns `undefined` if none. */
   const peekWord = (): { word: string; next: number } | undefined => {
-    let p = pos;
-    while (isSpace(source[p])) p++;
+    let p = skip(pos);
     if (!isStart(source[p])) return undefined;
     const begin = p;
     while (isPart(source[p])) p++;
@@ -60,8 +66,7 @@ export const parseExpr = (
   };
 
   const peekSymbol = (symbol: string): number | undefined => {
-    let p = pos;
-    while (isSpace(source[p])) p++;
+    const p = skip(pos);
     return source.startsWith(symbol, p) ? p + symbol.length : undefined;
   };
 

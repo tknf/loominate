@@ -2,7 +2,7 @@ import type { BaseForm, Diagnostic, Expr, Loc, Node, ParseResult, StructType } f
 import { parseExpr } from "./expr.ts";
 import { parseElementHead } from "./parse-inline.ts";
 import { PARSE_LIMITS } from "./limits.ts";
-import { createLocator, readString } from "./source.ts";
+import { createLocator, lineEnd, readString } from "./source.ts";
 
 /** Maximum allowed recursion depth for components, matching the default nesting limit. */
 const MAX_DEPTH = 32;
@@ -45,8 +45,13 @@ export const parseG = (source: string, base: BaseForm = "tree"): ParseResult => 
   const report = (code: string, message: string, offset: number): void => {
     diagnostics.push({ code, message, loc: locate(offset) });
   };
+  /** Skips whitespace and `// ...` comments. */
   const skipWs = (): void => {
-    while (/\s/.test(source[pos] ?? "")) pos++;
+    for (;;) {
+      while (/\s/.test(source[pos] ?? "")) pos++;
+      if (!source.startsWith("//", pos)) return;
+      pos = lineEnd(source, pos);
+    }
   };
   const wordAt = (word: string): boolean =>
     source.startsWith(word, pos) && /[\s({]/.test(source[pos + word.length] ?? "");

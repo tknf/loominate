@@ -1,6 +1,6 @@
 import type { Attr, AttrValue, Diagnostic, Loc } from "./ast.ts";
 import { parseExpr } from "./expr.ts";
-import { isIdentPart, isIdentStart, readString } from "./source.ts";
+import { isIdentPart, isIdentStart, lineEnd, readString } from "./source.ts";
 
 /** Parsed element head (`tag.class(attrs)`) shared by indent and brace syntax. */
 export type ElementHead = {
@@ -43,12 +43,19 @@ export const parseElementHead = (
       loc: locate(pos),
     });
   }
-  const isSpace = (c: string | undefined): boolean =>
-    c === " " || c === "\t" || c === "\n" || c === "\r" || c === ",";
+  /** Returns the offset after whitespace, `// ...` comments, and, when `commas` is true, commas. */
+  const skip = (from: number, commas: boolean): number => {
+    let q = from;
+    for (;;) {
+      const c = source[q];
+      if (c === " " || c === "\t" || c === "\n" || c === "\r" || (commas && c === ",")) q++;
+      else if (c === "/" && source[q + 1] === "/") q = lineEnd(source, q);
+      else return q;
+    }
+  };
   /** Reads an optional `if cond` after an attribute and adds the attribute. Returns false on an error. */
   const add = (name: string, value: AttrValue, loc: Loc): boolean => {
-    let q = p;
-    while (isSpace(source[q]) && source[q] !== ",") q++;
+    const q = skip(p, false);
     if (!(source.startsWith("if", q) && /[\s(]/.test(source[q + 2] ?? ""))) {
       attrs.push({ name, value, loc });
       return true;
@@ -70,7 +77,7 @@ export const parseElementHead = (
   if (source[p] === "(") {
     p++;
     for (;;) {
-      while (isSpace(source[p])) p++;
+      p = skip(p, true);
       if (source[p] === ")") {
         p++;
         break;

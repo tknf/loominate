@@ -26,6 +26,26 @@ export const isIdentPart = (c: string | undefined): boolean =>
   c !== undefined && /[A-Za-z0-9_-]/.test(c);
 
 /**
+ * Returns the offset after the spaces, tabs, and `// ...` comments at `pos`. A comment runs to the
+ * end of its line. Newlines are skipped only when `multiline` is true.
+ */
+export const skipSpace = (source: string, pos: number, multiline: boolean): number => {
+  let p = pos;
+  for (;;) {
+    const c = source[p];
+    if (c === " " || c === "\t" || (multiline && (c === "\n" || c === "\r"))) p++;
+    else if (c === "/" && source[p + 1] === "/") p = lineEnd(source, p);
+    else return p;
+  }
+};
+
+/** Returns the offset of the newline that ends the line of `pos`, or the end of the source. */
+export const lineEnd = (source: string, pos: number): number => {
+  const end = source.indexOf("\n", pos);
+  return end === -1 ? source.length : end;
+};
+
+/**
  * Reads a string whose opening `"` is at `start`. `\"` stands for `"` and `\\` for `\`; any other
  * backslash is kept. Returns `undefined` if the string is not closed, or if `multiline` is false
  * and a newline comes first. `end` is the offset after the closing `"`.
