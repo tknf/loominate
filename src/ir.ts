@@ -160,7 +160,8 @@ export type Program = {
   readonly slots: number;
   /**
    * Maximum operation count computed from the schema's `maxItems`. `Infinity` when the template
-   * goes through a list without `maxItems`; JSON writes that as `null`.
+   * goes through a list without `maxItems` or was checked without a schema; JSON writes that as
+   * `null`.
    */
   readonly maxOps: number;
   /**
@@ -168,4 +169,6 @@ export type Program = {
    * them. Without it, the default schemes apply.
    */
   readonly schemes?: readonly string[];
+  /** True when a cell of a table format is written as it is, even where it starts a formula. */
+  readonly formulas?: true;
 };

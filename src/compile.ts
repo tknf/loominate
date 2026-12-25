@@ -874,5 +874,6 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     slots,
     maxOps: countMax(ops, new Map()),
     ...(isHtml && security.customSchemes !== undefined ? { schemes: security.customSchemes } : {}),
+    ...(format.base === "table" && security.formulas ? { formulas: true as const } : {}),
   };
 };

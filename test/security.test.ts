@@ -462,6 +462,12 @@ describe("the rules in a configuration file", () => {
     expect(() => parseConfig({ views, security: { externalResources: 1 } })).toThrow(
       "security.externalResources must be true or false",
     );
+    expect(() => parseConfig({ views, security: { formulas: "no" } })).toThrow(
+      "security.formulas must be true or false",
+    );
+    expect(parseConfig({ views, security: { formulas: true } }).security).toEqual({
+      formulas: true,
+    });
   });
 
   test("disable lists rules by their code", () => {
@@ -469,5 +475,59 @@ describe("the rules in a configuration file", () => {
     expect(() => parseConfig({ views, disable: ["type/nullable"] })).toThrow(
       "disable accepts only a11y/img-alt, structure/unknown-element, schema/description, schema/max-items",
     );
+  });
+});
+
+describe("formulas in a table", () => {
+  const table: JsonSchema = {
+    type: "object",
+    description: "sheet",
+    properties: {
+      name: str,
+      amount: { type: "number", description: "amount" },
+    },
+    required: ["name", "amount"],
+  };
+  const csvOf = (source: string, data: unknown, security?: CheckOptions["security"]): string => {
+    const result = compileTemplate(source, { schema: table, format: "csv", security });
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    return render(result.program, data);
+  };
+  const source = "row { =name =amount }";
+
+  test("a text that would start a formula is written after a quote mark", () => {
+    for (const start of ["=", "+", "-", "@", "\t", "\r", "\n", "＝", "＋", "－", "＠"]) {
+      const name = `${start}SUM(A1:A9)`;
+      expect(csvOf(source, { name, amount: 1 })).toBe(`"'${name}","1"\r\n`);
+    }
+  });
+
+  test("other text and numbers are written as they are", () => {
+    expect(csvOf(source, { name: "a=b", amount: -5 })).toBe('"a=b","-5"\r\n');
+    expect(csvOf(source, { name: "", amount: 0 })).toBe('"","0"\r\n');
+    expect(csvOf(source, { name: "-", amount: 0 })).toBe('"-","0"\r\n');
+    expect(csvOf(source, { name: "=", amount: 0 })).toBe('"=","0"\r\n');
+  });
+
+  test("a cell the template writes itself follows the same rule", () => {
+    expect(csvOf('row { "=1+1" "{amount}" }', { name: "n", amount: -5 })).toBe(`"'=1+1","'-5"\r\n`);
+  });
+
+  test("a quote in the text is still doubled", () => {
+    expect(csvOf(source, { name: '=1+2";=1+2', amount: 1 })).toBe(`"'=1+2"";=1+2","1"\r\n`);
+  });
+
+  test("a platform that trusts its data writes every cell as it is", () => {
+    const data = { name: "=SUM(A1:A9)", amount: 1 };
+    expect(csvOf(source, data, { formulas: true })).toBe('"=SUM(A1:A9)","1"\r\n');
+    expect(csvOf(source, data, false)).toBe('"=SUM(A1:A9)","1"\r\n');
+    expect(csvOf(source, data, { formulas: false })).toBe(`"'=SUM(A1:A9)","1"\r\n`);
+  });
+
+  test("the rule does not change the other formats", () => {
+    const html = compileTemplate("p { =name }", { schema: table });
+    if (!html.ok) throw new Error(JSON.stringify(html.diagnostics));
+    expect(render(html.program, { name: "=1+1", amount: 1 })).toBe("<p>=1+1</p>");
+    expect(html.program.formulas).toBeUndefined();
   });
 });

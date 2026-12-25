@@ -365,6 +365,10 @@ const parseCsv = (csv: string): string[][] => {
   return rows;
 };
 
+/** The text of a cell: a text that would start a formula follows a quote mark. */
+const cellOf = (text: string): string =>
+  /^[=+\-@\t\r\n＝＋－＠][\s\S]/.test(text) ? `'${text}` : text;
+
 describe("CSV and text output", () => {
   test.each(SEEDS)("seed %i: every CSV row has the same cells and round-trips", (seed) => {
     const r = createRandom(seed);
@@ -373,7 +377,7 @@ describe("CSV and text output", () => {
     const rows = parseCsv(renderChecked(source, "csv", data));
     expect(rows).toEqual([
       ["s", "o", "n"],
-      ...data.l.map((i) => [i.s, i.o ?? "-", String(data.n)]),
+      ...data.l.map((i) => [cellOf(i.s), cellOf(i.o ?? "-"), String(data.n)]),
     ]);
   });
 

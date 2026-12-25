@@ -63,6 +63,13 @@ const zeros = (n: number): number[] => {
 const toText = (v: unknown): string =>
   typeof v === "string" || typeof v === "number" ? String(v) : "";
 
+/**
+ * A text that starts with a character a spreadsheet reads as the start of a formula, including
+ * the full-width forms some locales read the same way. One such character alone, like a `-` for
+ * a missing value, is not a formula.
+ */
+const FORMULA_START = /^[=+\-@\t\r\n＝＋－＠][\s\S]/;
+
 const toDataValue = (v: unknown): DataValue =>
   typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : null;
 
@@ -92,6 +99,8 @@ class Renderer {
   readonly escapeAttr: ((value: string) => string) | undefined;
   /** The URL schemes the platform set, or `undefined` for the default ones. */
   readonly schemes: ReadonlySet<string> | undefined;
+  /** True when a cell that starts a formula is written as it is. */
+  readonly formulas: boolean;
   /** Data form: the open containers and the number of members or items each has. */
   readonly containers: Container[] = [];
   /** Table form: the number of cells of the current row. */
@@ -123,6 +132,13 @@ class Renderer {
     this.escapeText = format.base === "tree" ? format.escapeText : undefined;
     this.escapeAttr = format.base === "tree" ? format.escapeAttr : undefined;
     this.schemes = program.schemes === undefined ? undefined : new Set(program.schemes);
+    this.formulas = program.formulas === true;
+  }
+
+  /** The text of a cell. A text that would start a formula follows a `'`; a number does not. */
+  cellText(v: unknown): string {
+    const text = toText(v);
+    return typeof v === "string" && !this.formulas && FORMULA_START.test(text) ? `'${text}` : text;
   }
 
   tick(n: number): void {
@@ -477,7 +493,7 @@ class Renderer {
           break;
         case "cell":
           if (format.base !== "table") break;
-          this.write(format.cell(toText(this.evaluate(op.e)), this.cellIndex));
+          this.write(format.cell(this.cellText(this.evaluate(op.e)), this.cellIndex));
           this.cellIndex++;
           break;
         case "re":

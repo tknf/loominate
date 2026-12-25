@@ -1,9 +1,9 @@
 import { FORBIDDEN_ELEMENTS } from "./html.ts";
 
 /**
- * Rules of the HTML format that limit what a template can write. Each rule has a default that is
- * safe for templates whose authors the platform does not trust; a platform that trusts its
- * templates relaxes a rule or turns it off.
+ * Rules that limit what a template can write: those of the HTML format, and `formulas` for the
+ * table formats. Each rule has a default that is safe for templates whose authors the platform
+ * does not trust; a platform that trusts its templates relaxes a rule or turns it off.
  */
 export type SecurityRules = {
   /** Names of the elements a template cannot write. An empty list allows every element. */
@@ -26,6 +26,13 @@ export type SecurityRules = {
    * document.
    */
   readonly externalResources?: boolean;
+  /**
+   * Whether a cell of a table format can start a formula. Without it, a cell whose text starts
+   * with a character a spreadsheet reads as the start of a formula (`=`, `+`, `-`, `@`, a tab, or
+   * a line end) and goes on after it is written after a `'`, which makes the spreadsheet read it
+   * as text. A number, and one such character alone, is written as it is.
+   */
+  readonly formulas?: boolean;
 };
 
 /** The rules that apply where a platform sets none. */
@@ -34,6 +41,7 @@ export const DEFAULT_SECURITY = {
   forbiddenAttributes: ["style", "on*", "srcdoc"],
   urlSchemes: ["http", "https", "mailto"],
   externalResources: false,
+  formulas: false,
 } satisfies Required<SecurityRules>;
 
 /**
@@ -58,6 +66,7 @@ export type Security = {
   /** The accepted schemes when they are not the default ones. The program carries them. */
   readonly customSchemes: readonly string[] | undefined;
   readonly externalResources: boolean;
+  readonly formulas: boolean;
 };
 
 const lowercase = (names: readonly string[]): string[] => names.map((name) => name.toLowerCase());
@@ -92,5 +101,6 @@ export const resolveSecurity = (rules: SecurityRules | false | undefined): Secur
     schemes,
     customSchemes: schemes === undefined || isDefault ? undefined : [...schemes].sort(),
     externalResources: off || (set.externalResources ?? DEFAULT_SECURITY.externalResources),
+    formulas: off || (set.formulas ?? DEFAULT_SECURITY.formulas),
   };
 };

@@ -86,9 +86,12 @@ const parsePlatformComponents = (
 const parseSecurity = (value: unknown): SecurityRules | false | undefined => {
   if (value === undefined || value === false) return value;
   if (!isRecord(value)) throw new Error("security must be false or an object");
-  const { urlSchemes, externalResources } = value;
+  const { urlSchemes, externalResources, formulas } = value;
   if (externalResources !== undefined && typeof externalResources !== "boolean") {
     throw new Error("security.externalResources must be true or false");
+  }
+  if (formulas !== undefined && typeof formulas !== "boolean") {
+    throw new Error("security.formulas must be true or false");
   }
   const forbiddenElements = optionalStrings(
     value["forbiddenElements"],
@@ -105,6 +108,7 @@ const parseSecurity = (value: unknown): SecurityRules | false | undefined => {
       ? {}
       : { urlSchemes: urlSchemes === false ? false : optionalStrings(urlSchemes, URL_SCHEMES) }),
     ...(externalResources === undefined ? {} : { externalResources }),
+    ...(formulas === undefined ? {} : { formulas }),
   };
 };
 
