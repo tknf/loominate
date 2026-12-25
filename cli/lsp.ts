@@ -86,8 +86,9 @@ export const toLspDiagnostic = (d: Diagnostic, file?: string) => {
 };
 
 /**
- * Quick fixes for the diagnostics of `file` on the lines `from` to `to` (0-based) that have one
- * certain correction. Each replaces the text of the fix in the document `uri`.
+ * Quick fixes for the diagnostics of `file` on the lines `from` to `to` (0-based). A certain
+ * correction is the preferred action; a suggestion, such as the closest known name, is offered
+ * for the author to choose. Each replaces text in the document `uri`.
  */
 export const toLspCodeActions = (
   uri: string,
@@ -97,23 +98,39 @@ export const toLspCodeActions = (
   file?: string,
 ) =>
   diagnostics.flatMap((d) => {
-    const { fix } = d;
+    const { fix, suggestion } = d;
     const elsewhere = d.loc.file !== undefined && d.loc.file !== file;
     const line = d.loc.line - 1;
-    if (fix === undefined || elsewhere || line < lines.from || line > lines.to) return [];
-    const edit = {
-      range: { start: positionAt(text, fix.start), end: positionAt(text, fix.end) },
-      newText: fix.text,
-    };
-    return [
-      {
-        title: d.message,
-        kind: "quickfix",
-        diagnostics: [toLspDiagnostic(d, file)],
-        isPreferred: true,
-        edit: { changes: Object.fromEntries([[uri, [edit]]]) },
-      },
-    ];
+    if (elsewhere || line < lines.from || line > lines.to) return [];
+    const action = (title: string, isPreferred: boolean, edit: unknown) => ({
+      title,
+      kind: "quickfix",
+      diagnostics: [toLspDiagnostic(d, file)],
+      isPreferred,
+      edit: { changes: Object.fromEntries([[uri, [edit]]]) },
+    });
+    const actions = [];
+    if (fix !== undefined) {
+      actions.push(
+        action(d.message, true, {
+          range: { start: positionAt(text, fix.start), end: positionAt(text, fix.end) },
+          newText: fix.text,
+        }),
+      );
+    }
+    if (suggestion !== undefined) {
+      const start = { line: suggestion.loc.line - 1, character: suggestion.loc.column - 1 };
+      actions.push(
+        action(`Change to \`${suggestion.text}\``, false, {
+          range: {
+            start,
+            end: { line: start.line, character: start.character + suggestion.length },
+          },
+          newText: suggestion.text,
+        }),
+      );
+    }
+    return actions;
   });
 
 /** An LSP position: a 0-based line and a 0-based offset in UTF-16 code units within the line. */

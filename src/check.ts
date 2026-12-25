@@ -1,4 +1,4 @@
-import type { Attr, Diagnostic, Expr, Loc, Node } from "./ast.ts";
+import type { Attr, Diagnostic, Expr, Loc, Node, Suggestion } from "./ast.ts";
 import { letSchema, type LetHooks } from "./let-schema.ts";
 import { placeholdersOf } from "./message.ts";
 import {
@@ -196,9 +196,25 @@ export const checkAndCompile = (
   observer?: CheckObserver,
 ): { readonly diagnostics: Diagnostic[]; readonly program?: Program } => {
   const diagnostics: Diagnostic[] = [];
-  const report = (code: string, message: string, loc: Loc): void => {
-    diagnostics.push({ code, message, loc });
+  const report = (code: string, message: string, loc: Loc, suggestion?: Suggestion): void => {
+    diagnostics.push({
+      code,
+      message,
+      loc,
+      ...(suggestion === undefined ? {} : { suggestion }),
+    });
   };
+  /**
+   * The suggestion to write `text` in place of the name of `length` code units that starts
+   * `offset` code units after `loc`. `undefined` when there is no closest name.
+   */
+  const suggest = (
+    loc: Loc,
+    offset: number,
+    length: number,
+    text: string | undefined,
+  ): Suggestion | undefined =>
+    text === undefined ? undefined : { loc: { ...loc, column: loc.column + offset }, length, text };
   const formatName = options.format ?? HTML_FORMAT.name;
   const format = resolveFormat(formatName, options.formats);
   if (format === undefined) {
@@ -538,6 +554,9 @@ export const checkAndCompile = (
             "filter/unknown",
             `unknown filter \`${expr.name}\`${hint === undefined ? "" : `; ${hint}`}`,
             expr.loc,
+            ownValue(FOREIGN_FILTERS, expr.name) === undefined
+              ? suggest(expr.loc, 0, expr.name.length, closest)
+              : undefined,
           );
           return undefined;
         }
@@ -596,6 +615,9 @@ export const checkAndCompile = (
         "type/unknown-field",
         `\`${first}\` is not in the schema${hint === undefined ? "" : `; ${hint}`}`,
         expr.loc,
+        hint === undefined || !hint.startsWith("did you mean")
+          ? undefined
+          : suggest(expr.loc, 0, first.length, closest),
       );
       return undefined;
     }
@@ -618,6 +640,8 @@ export const checkAndCompile = (
     let key = binding.id;
     let current = describe(binding.schema);
     const types = [binding.schema];
+    /** Code units from the start of the path to the segment being resolved. */
+    let written = first.length + 1;
     for (const segment of rest) {
       if (current.nullable && !guards.has(key)) {
         report(
@@ -684,9 +708,11 @@ export const checkAndCompile = (
           "type/unknown-field",
           `\`${key}.${segment}\` is not in the schema${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
           expr.loc,
+          suggest(expr.loc, written, segment.length, hint),
         );
         return undefined;
       }
+      written += segment.length + 1;
       key = `${key}.${segment}`;
       current = describe(next);
       types.push(next);
@@ -830,6 +856,8 @@ export const checkAndCompile = (
         "filter/unknown-message",
         `unknown message key \`${key}\`${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
         expr.loc,
+        // A key without escapes is written as it is, one code unit after the opening quote.
+        /["\\{]/.test(key) ? undefined : suggest(expr.input.loc, 1, key.length, hint),
       );
       return;
     }
@@ -842,6 +870,7 @@ export const checkAndCompile = (
         "filter/unknown-placeholder",
         `the message \`${key}\` has no \`{${name}}\`${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
         loc,
+        suggest(loc, 0, name.length, hint),
       );
     }
     for (const name of names) {
@@ -1218,6 +1247,9 @@ export const checkAndCompile = (
         "structure/unknown-element",
         `<${node.tag}> is not an HTML element; ${hint}`,
         node.loc,
+        ownValue(FOREIGN_WORDS, tag) === undefined
+          ? suggest(node.loc, 0, node.tag.length, closest)
+          : undefined,
       );
     }
     const seen = new Set<string>();
@@ -1362,6 +1394,7 @@ export const checkAndCompile = (
         "component/unknown",
         `component ${node.tag} is not defined${hint === undefined ? "" : `; did you mean ${hint}?`}`,
         node.loc,
+        suggest(node.loc, 0, node.tag.length, hint),
       );
       return;
     }

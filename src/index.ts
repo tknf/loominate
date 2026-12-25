@@ -15,6 +15,7 @@ export type {
   Loc,
   Node,
   StructType,
+  Suggestion,
 } from "./ast.ts";
 export { check, type CheckObserver, type CheckOptions, type PlatformComponent } from "./check.ts";
 export { compile, type CompileOptions } from "./compile.ts";

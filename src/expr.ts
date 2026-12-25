@@ -389,7 +389,7 @@ export const parseExpr = (
       const word = peekWord();
       if (word === undefined) throw new ExprError(pos, "expected a filter name after `|`");
       count();
-      const loc = locate(pos);
+      const loc = locate(skip(pos));
       pos = word.next;
       const args: Literal[] = [];
       const named: NamedValue[] = [];

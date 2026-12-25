@@ -576,6 +576,31 @@ describe("language server over stdio", () => {
     expect(responses.get(4)).toEqual([]);
   });
 
+  test("offers the closest name as a quick fix that is not preferred", () => {
+    const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 12 } };
+    const responses = ask("good.loom", "h1 { =titel }", [
+      { id: 2, method: "textDocument/codeAction", range },
+    ]);
+    expect(responses.get(2)).toEqual([
+      {
+        title: "Change to `title`",
+        kind: "quickfix",
+        isPreferred: false,
+        diagnostics: [expect.objectContaining({ code: "type/unknown-field" })],
+        edit: {
+          changes: {
+            [`file://${join(dir, "good.loom")}`]: [
+              {
+                range: { start: { line: 0, character: 6 }, end: { line: 0, character: 11 } },
+                newText: "title",
+              },
+            ],
+          },
+        },
+      },
+    ]);
+  });
+
   test("completes the fields of the view of a template", () => {
     const responses = ask("good.loom", "h1 { =ti }", [
       { id: 2, method: "textDocument/completion", position: { line: 0, character: 8 } },

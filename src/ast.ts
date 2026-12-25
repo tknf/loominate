@@ -158,12 +158,21 @@ export type Node =
  */
 export type Fix = { readonly start: number; readonly end: number; readonly text: string };
 
+/**
+ * A guess at what the author meant, such as the closest known name: the `length` UTF-16 code
+ * units at `loc` may become `text`. A tool offers it for the author to choose and never applies
+ * it on its own.
+ */
+export type Suggestion = { readonly loc: Loc; readonly length: number; readonly text: string };
+
 export type Diagnostic = {
   readonly code: string;
   readonly message: string;
   readonly loc: Loc;
   /** Present when the problem has one certain correction. */
   readonly fix?: Fix;
+  /** Present when the message names a closest known name. */
+  readonly suggestion?: Suggestion;
 };
 
 export type ParseResult = {
