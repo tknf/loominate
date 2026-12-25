@@ -1,6 +1,5 @@
 import type { Diagnostic, Node } from "./ast.ts";
-import { check, type CheckOptions } from "./check.ts";
-import { compile } from "./compile.ts";
+import { check, checkAndCompile, type CheckOptions } from "./check.ts";
 import { baseOf, resolveFormat } from "./formats.ts";
 import type { Program } from "./ir.ts";
 import { parse } from "./parse.ts";
@@ -52,10 +51,10 @@ export type CheckResult = {
   readonly diagnostics: readonly Diagnostic[];
 };
 
-/** A template parsed and joined with the shared components it reaches. */
+/** A template parsed, joined with the shared components it reaches, and checked. */
 type Prepared = CheckResult & {
-  /** The nodes to check and compile: the reached shared components, then the template. */
-  readonly linked: readonly Node[];
+  /** The program, compiled while checking, when the template has no errors. */
+  readonly program?: Program;
 };
 
 const prepare = (source: string, options: CheckOptions): Prepared => {
@@ -65,22 +64,17 @@ const prepare = (source: string, options: CheckOptions): Prepared => {
     const loc = { line: 1, column: 1 };
     return {
       nodes: [],
-      linked: [],
       diagnostics: [{ code: "format/unknown", message: `unknown output format: ${name}`, loc }],
     };
   }
   const base = baseOf(format);
   const parsed = parse(source, base);
-  if (parsed.diagnostics.length > 0) return { ...parsed, linked: parsed.nodes };
+  if (parsed.diagnostics.length > 0) return parsed;
   const linked = linkShared(parsed.nodes, options.shared, base);
   if (linked.diagnostics.length > 0) {
-    return { nodes: parsed.nodes, linked: linked.nodes, diagnostics: linked.diagnostics };
+    return { nodes: parsed.nodes, diagnostics: linked.diagnostics };
   }
-  return {
-    nodes: parsed.nodes,
-    linked: linked.nodes,
-    diagnostics: check(linked.nodes, options),
-  };
+  return { nodes: parsed.nodes, ...checkAndCompile(linked.nodes, options) };
 };
 
 /**
@@ -121,7 +115,7 @@ export type CompileResult =
 
 /** Parses, checks, and compiles a template. Returns the diagnostics if there are any. */
 export const compileTemplate = (source: string, options: CheckOptions): CompileResult => {
-  const { linked, diagnostics } = prepare(source, options);
-  if (diagnostics.length > 0) return { ok: false, diagnostics };
-  return { ok: true, program: compile(linked, options) };
+  const { program, diagnostics } = prepare(source, options);
+  if (program === undefined) return { ok: false, diagnostics };
+  return { ok: true, program };
 };

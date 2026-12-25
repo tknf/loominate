@@ -6,6 +6,7 @@ import { BUILTIN_FILTERS, toFilterDefinition, type PlatformFilter } from "./filt
 import { coalesceOperands } from "./expr.ts";
 import { guardsOf, narrowVariants } from "./guards.ts";
 import { compile } from "./compile.ts";
+import type { Program } from "./ir.ts";
 import { BUILTIN_FORMATS, HTML_FORMAT, resolveFormat, type OutputFormat } from "./formats.ts";
 import { checkStructure } from "./structure.ts";
 import { placementsIn } from "./nesting.ts";
@@ -155,7 +156,17 @@ export const check = (
   nodes: readonly Node[],
   options: CheckOptions,
   observer?: CheckObserver,
-): Diagnostic[] => {
+): Diagnostic[] => checkAndCompile(nodes, options, observer).diagnostics;
+
+/**
+ * Checks a template AST and returns the program compiled for the operation bound, when the
+ * template has no errors. The caller that needs the program does not compile a second time.
+ */
+export const checkAndCompile = (
+  nodes: readonly Node[],
+  options: CheckOptions,
+  observer?: CheckObserver,
+): { readonly diagnostics: Diagnostic[]; readonly program?: Program } => {
   const diagnostics: Diagnostic[] = [];
   const report = (code: string, message: string, loc: Loc): void => {
     diagnostics.push({ code, message, loc });
@@ -163,13 +174,15 @@ export const check = (
   const formatName = options.format ?? HTML_FORMAT.name;
   const format = resolveFormat(formatName, options.formats);
   if (format === undefined) {
-    return [
-      {
-        code: "format/unknown",
-        message: `unknown output format: ${formatName}`,
-        loc: { line: 1, column: 1 },
-      },
-    ];
+    return {
+      diagnostics: [
+        {
+          code: "format/unknown",
+          message: `unknown output format: ${formatName}`,
+          loc: { line: 1, column: 1 },
+        },
+      ],
+    };
   }
   for (const [key, registered] of Object.entries(options.formats ?? {})) {
     const name = Object.hasOwn(BUILTIN_FORMATS, key) ? key : registered.name;
@@ -188,7 +201,7 @@ export const check = (
   const voidElements = new Set(format.base === "tree" ? format.voidElements : []);
   // Skip template checking for malformed or overly nested schemas to avoid exceptions or stack overflows.
   const structureError = schemaStructureError(options.schema);
-  if (structureError !== undefined) return [structureError];
+  if (structureError !== undefined) return { diagnostics: [structureError] };
   const linkedSchema = linkSchema(options.schema);
   // Validate schema bounds first because later checks rely on them (e.g. maxItems).
   diagnostics.push(...validateSchema(linkedSchema));
@@ -1328,18 +1341,18 @@ export const check = (
   }
   // Compute the operation limit from the compiled IR using the same counting rules as the renderer.
   // Only run compilation when there are no diagnostics.
-  if (diagnostics.length === 0) {
-    const { maxOps } = compile(nodes, options);
-    // Treat NaN maxOps as exceeding the limit.
-    if (!(maxOps <= limits.ops)) {
-      report(
-        "limit/ops",
-        `max render operations (${maxOps}) exceeds the limit of ${limits.ops}; apply \`take\` to lists or reduce nested loops`,
-        { line: 1, column: 1 },
-      );
-    }
+  if (diagnostics.length > 0) return { diagnostics };
+  const program = compile(nodes, options);
+  // Treat NaN maxOps as exceeding the limit.
+  if (!(program.maxOps <= limits.ops)) {
+    report(
+      "limit/ops",
+      `max render operations (${program.maxOps}) exceeds the limit of ${limits.ops}; apply \`take\` to lists or reduce nested loops`,
+      { line: 1, column: 1 },
+    );
+    return { diagnostics };
   }
-  return diagnostics;
+  return { diagnostics, program };
 };
 
 /**
