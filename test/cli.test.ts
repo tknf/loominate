@@ -180,6 +180,53 @@ describe("loominate fmt", () => {
   });
 });
 
+describe("loominate check --fix", () => {
+  test("corrects the templates and the shared files, then checks them", async () => {
+    const sub = join(dir, "fix-config");
+    await mkdir(sub);
+    await writeFile(join(sub, "schema.json"), JSON.stringify(SCHEMA));
+    await writeFile(
+      join(sub, "kit.loom"),
+      'component Title(text) { h1(title="{text}") { =text } }',
+    );
+    await writeFile(join(sub, "page.loom"), "if title && title { Title(text=$title) }");
+    await writeFile(
+      join(sub, "loominate.config.json"),
+      JSON.stringify({
+        views: [{ files: ["page.loom"], schema: "schema.json", shared: ["kit.loom"] }],
+      }),
+    );
+    const result = spawnSync(process.execPath, [CLI, "check", "--fix"], {
+      cwd: sub,
+      encoding: "utf8",
+    });
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Fixed 2 file(s)");
+    expect(result.status).toBe(0);
+    expect(await readFile(join(sub, "page.loom"), "utf8")).toBe(
+      "if title and title { Title(text=title) }",
+    );
+    expect(await readFile(join(sub, "kit.loom"), "utf8")).toBe(
+      "component Title(text) { h1(title=text) { =text } }",
+    );
+  });
+
+  test("leaves the other problems and exits with 1", async () => {
+    await writeFile(join(dir, "half.loom"), "if title && title { =missing }");
+    const result = run(["check", "half.loom", "--schema", "schema.json", "--fix"]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toMatch(/^half\.loom:1:23 type\/unknown-field /);
+    expect(await readFile(join(dir, "half.loom"), "utf8")).toBe("if title and title { =missing }");
+  });
+
+  test("writes no file without a fix", async () => {
+    const result = run(["check", "good.loom", "--schema", "schema.json", "--fix"]);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("Fixed 0 file(s)");
+    expect(await readFile(join(dir, "good.loom"), "utf8")).toBe("h1 { =title }");
+  });
+});
+
 describe("loominate render", () => {
   const setup = async (name: string, files: Readonly<Record<string, string>>): Promise<string> => {
     const sub = join(dir, name);
@@ -443,6 +490,10 @@ describe("language server over stdio", () => {
     readonly id: number;
     readonly method: string;
     readonly position?: { readonly line: number; readonly character: number };
+    readonly range?: {
+      readonly start: { readonly line: number; readonly character: number };
+      readonly end: { readonly line: number; readonly character: number };
+    };
   };
 
   /** Sends requests about an open document and returns the results by request id. */
@@ -451,10 +502,10 @@ describe("language server over stdio", () => {
     const messages = [
       { id: 1, method: "initialize", params: {} },
       { method: "textDocument/didOpen", params: { textDocument: { uri, text } } },
-      ...requests.map(({ id, method, position }) => ({
+      ...requests.map(({ id, method, position, range }) => ({
         id,
         method,
-        params: { textDocument: { uri }, position },
+        params: { textDocument: { uri }, position, range },
       })),
     ];
     const input = messages
@@ -476,6 +527,41 @@ describe("language server over stdio", () => {
         documentFormattingProvider: true,
       },
     });
+  });
+
+  test("offers a quick fix for a problem with one certain correction", () => {
+    const line = (n: number) => ({
+      start: { line: n, character: 0 },
+      end: { line: n, character: 9 },
+    });
+    const responses = ask("good.loom", "h1 { =title }\nif title && title { }", [
+      { id: 2, method: "textDocument/codeAction", range: line(1) },
+      { id: 3, method: "textDocument/codeAction", range: line(0) },
+      { id: 4, method: "textDocument/codeAction" },
+    ]);
+    expect(responses.get(1)).toMatchObject({
+      capabilities: { codeActionProvider: { codeActionKinds: ["quickfix"] } },
+    });
+    expect(responses.get(2)).toEqual([
+      {
+        title: "write `and` instead of `&&`",
+        kind: "quickfix",
+        isPreferred: true,
+        diagnostics: [expect.objectContaining({ code: "syntax/expression" })],
+        edit: {
+          changes: {
+            [`file://${join(dir, "good.loom")}`]: [
+              {
+                range: { start: { line: 1, character: 9 }, end: { line: 1, character: 11 } },
+                newText: "and",
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    expect(responses.get(3)).toEqual([]);
+    expect(responses.get(4)).toEqual([]);
   });
 
   test("completes the fields of the view of a template", () => {

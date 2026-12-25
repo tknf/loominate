@@ -6,6 +6,7 @@ import {
   checkShared,
   checkTemplate,
   compileTemplate,
+  fixTemplate,
   formatTemplate,
   render,
   RenderLimitError,
@@ -25,9 +26,9 @@ import {
 import { startLanguageServer } from "./lsp.ts";
 
 const USAGE = `Usage:
-  loominate check [--config <file>] [--json]
+  loominate check [--config <file>] [--fix] [--json]
   loominate check <file> --schema <schema.json> [--format <name>] [--common <a,b>]
-                  [--shared <a.loom,b.loom>] [--messages <messages.json>] [--json]
+                  [--shared <a.loom,b.loom>] [--messages <messages.json>] [--fix] [--json]
   loominate render <file> --data <data.json> [--config <file>]
   loominate render <file> --data <data.json> --schema <schema.json> [--format <name>]
                    [--common <a,b>] [--shared <a.loom,b.loom>] [--messages <messages.json>]
@@ -35,7 +36,8 @@ const USAGE = `Usage:
   loominate lsp [--config <file>]
 
 The first form checks every template listed in ${CONFIG_FILE}. With --json, the output
-includes the syntax tree and the diagnostics of each file.
+includes the syntax tree and the diagnostics of each file. With --fix, problems that have one
+certain correction, such as \`&&\` for \`and\`, are corrected in the files before the check.
 
 render checks one template and writes its output for the data of a JSON file. Without --schema,
 the template takes the view that lists it in ${CONFIG_FILE}. The data is not validated against
@@ -122,6 +124,20 @@ const viewOf = async (files: readonly string[], flags: ViewFlags): Promise<Resol
   };
 };
 
+/** Corrects the problems that have one certain correction and returns the number of files changed. */
+const fixFiles = async (files: readonly string[]): Promise<number> => {
+  let changed = 0;
+  // A file may be listed by several views; fix it once.
+  for (const file of new Set(files)) {
+    const source = await readFile(file, "utf8");
+    const fixed = fixTemplate(source);
+    if (fixed === source) continue;
+    changed++;
+    await writeFile(file, fixed);
+  }
+  return changed;
+};
+
 const runCheck = async (args: readonly string[]): Promise<number> => {
   const { values, positionals } = parseArgs({
     args: [...args],
@@ -133,6 +149,7 @@ const runCheck = async (args: readonly string[]): Promise<number> => {
       common: { type: "string" },
       shared: { type: "string" },
       messages: { type: "string" },
+      fix: { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
@@ -141,12 +158,20 @@ const runCheck = async (args: readonly string[]): Promise<number> => {
     process.stdout.write(`${USAGE}\n`);
     return 0;
   }
-  let views: readonly ResolvedView[];
-  if (positionals.length > 0) {
-    if (values.schema === undefined) throw new Error("--schema is required when files are given");
-    views = [await viewOf(positionals, { ...values, schema: values.schema })];
-  } else {
-    views = await loadConfig(resolve(values.config ?? CONFIG_FILE));
+  const { schema } = values;
+  if (positionals.length > 0 && schema === undefined) {
+    throw new Error("--schema is required when files are given");
+  }
+  const load = async (): Promise<readonly ResolvedView[]> =>
+    schema === undefined
+      ? loadConfig(resolve(values.config ?? CONFIG_FILE))
+      : [await viewOf(positionals, { ...values, schema })];
+  let views = await load();
+  if (values.fix) {
+    const fixed = await fixFiles(views.flatMap((view) => [...view.files, ...view.sharedPaths]));
+    process.stderr.write(`Fixed ${fixed} file(s)\n`);
+    // The views hold the text of the shared files, so read them again after a fix.
+    if (fixed > 0) views = await load();
   }
   const templates = await Promise.all(
     views.flatMap((view) => view.files.map((file) => checkFile(file, view.options))),

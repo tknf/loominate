@@ -5,7 +5,17 @@ import type { Program } from "./ir.ts";
 import { parse } from "./parse.ts";
 import { linkShared, parseSharedSources, type SharedSources } from "./shared.ts";
 
-export type { Attr, BaseForm, Diagnostic, Expr, Literal, Loc, Node, StructType } from "./ast.ts";
+export type {
+  Attr,
+  BaseForm,
+  Diagnostic,
+  Expr,
+  Fix,
+  Literal,
+  Loc,
+  Node,
+  StructType,
+} from "./ast.ts";
 export { check, type CheckObserver, type CheckOptions, type PlatformComponent } from "./check.ts";
 export { compile, type CompileOptions } from "./compile.ts";
 export {
@@ -15,6 +25,7 @@ export {
   type Completion,
   type Hover,
 } from "./editor.ts";
+export { applyFixes, fixTemplate } from "./fix.ts";
 export { formatTemplate } from "./format.ts";
 export type { PlatformFilter } from "./filters.ts";
 export {

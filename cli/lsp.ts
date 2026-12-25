@@ -85,6 +85,37 @@ export const toLspDiagnostic = (d: Diagnostic, file?: string) => {
   };
 };
 
+/**
+ * Quick fixes for the diagnostics of `file` on the lines `from` to `to` (0-based) that have one
+ * certain correction. Each replaces the text of the fix in the document `uri`.
+ */
+export const toLspCodeActions = (
+  uri: string,
+  text: string,
+  diagnostics: readonly Diagnostic[],
+  lines: { readonly from: number; readonly to: number },
+  file?: string,
+) =>
+  diagnostics.flatMap((d) => {
+    const { fix } = d;
+    const elsewhere = d.loc.file !== undefined && d.loc.file !== file;
+    const line = d.loc.line - 1;
+    if (fix === undefined || elsewhere || line < lines.from || line > lines.to) return [];
+    const edit = {
+      range: { start: positionAt(text, fix.start), end: positionAt(text, fix.end) },
+      newText: fix.text,
+    };
+    return [
+      {
+        title: d.message,
+        kind: "quickfix",
+        diagnostics: [toLspDiagnostic(d, file)],
+        isPreferred: true,
+        edit: { changes: Object.fromEntries([[uri, [edit]]]) },
+      },
+    ];
+  });
+
 /** An LSP position: a 0-based line and a 0-based offset in UTF-16 code units within the line. */
 type Position = { readonly line: number; readonly character: number };
 
@@ -319,6 +350,7 @@ export const startLanguageServer = (configPath: string | undefined): void => {
               completionProvider: { triggerCharacters: [".", "=", "|"] },
               hoverProvider: true,
               documentFormattingProvider: true,
+              codeActionProvider: { codeActionKinds: ["quickfix"] },
             },
             serverInfo: { name: "loominate" },
           },
@@ -366,6 +398,35 @@ export const startLanguageServer = (configPath: string | undefined): void => {
           };
         });
         return;
+      case "textDocument/codeAction": {
+        const doc = textDocument(params);
+        const text = doc === undefined ? undefined : documents.get(doc.uri);
+        const range = isRecord(params) ? params["range"] : undefined;
+        const start = isRecord(range) ? range["start"] : undefined;
+        const end = isRecord(range) ? range["end"] : undefined;
+        if (
+          doc === undefined ||
+          text === undefined ||
+          !isRecord(start) ||
+          !isRecord(end) ||
+          typeof start["line"] !== "number" ||
+          typeof end["line"] !== "number"
+        ) {
+          send({ id, result: [] });
+          return;
+        }
+        const lines = { from: start["line"], to: end["line"] };
+        const file = doc.uri.startsWith("file:") ? resolve(fileURLToPath(doc.uri)) : undefined;
+        diagnose(doc.uri, text).then(
+          (diagnostics) => {
+            send({ id, result: toLspCodeActions(doc.uri, text, diagnostics, lines, file) });
+          },
+          () => {
+            send({ id, result: [] });
+          },
+        );
+        return;
+      }
       case "textDocument/formatting": {
         const doc = textDocument(params);
         const text = doc === undefined ? undefined : documents.get(doc.uri);

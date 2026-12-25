@@ -12,6 +12,13 @@ const OUTPUT = "output a value with `=value`";
 const COMPONENT = "define a reusable part with `component Name(props) { }`";
 const CASE = 'write `if value == "a" { } else if value == "b" { }`';
 
+/** Foreign words with one certain replacement, word for word. */
+export const FOREIGN_REPLACEMENTS: Readonly<Record<string, string>> = {
+  elsif: "else if",
+  elif: "else if",
+  elseif: "else if",
+};
+
 /** Words that start a statement in other languages, with the way to write the same here. */
 export const FOREIGN_WORDS: Readonly<Record<string, string>> = {
   for: LOOP,

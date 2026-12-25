@@ -2,6 +2,7 @@ import type {
   BaseForm,
   Diagnostic,
   Expr,
+  Fix,
   Literal,
   Loc,
   Node,
@@ -10,7 +11,7 @@ import type {
 } from "./ast.ts";
 import { parseExpr, parseString, plainText, stringExpr, type StringParts } from "./expr.ts";
 import { parseElementHead } from "./parse-inline.ts";
-import { FOREIGN_WORDS } from "./hints.ts";
+import { FOREIGN_REPLACEMENTS, FOREIGN_WORDS } from "./hints.ts";
 import { PARSE_LIMITS } from "./limits.ts";
 import { ownValue } from "./own.ts";
 import { createLocator, lineEnd } from "./source.ts";
@@ -53,8 +54,8 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
     pos = source.length;
     return true;
   };
-  const report = (code: string, message: string, offset: number): void => {
-    diagnostics.push({ code, message, loc: locate(offset) });
+  const report = (code: string, message: string, offset: number, fix?: Fix): void => {
+    diagnostics.push({ code, message, loc: locate(offset), ...(fix === undefined ? {} : { fix }) });
   };
   /** Skips whitespace and `// ...` comments. */
   const skipWs = (): void => {
@@ -73,7 +74,7 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
     pos = string.end;
     if (string.ok) return string.parts;
     if (string.message === undefined) report("syntax/string", "unclosed string", string.offset);
-    else report("syntax/embed", string.message, string.offset);
+    else report("syntax/embed", string.message, string.offset, string.fix);
     return undefined;
   };
   /** A string as a node: text, or a value output when the string embeds values. */
@@ -96,13 +97,22 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
    * Recognizes syntax of other languages at the current position. Returns the way to write the
    * same here and the offset to continue from, or `undefined` for anything else.
    */
-  const foreignAt = (): { readonly message: string; readonly end: number } | undefined => {
+  const foreignAt = ():
+    | { readonly message: string; readonly end: number; readonly fix?: Fix }
+    | undefined => {
     if (source.startsWith("<!--", pos) || source.startsWith("/*", pos)) {
-      const close = source.startsWith("<!--", pos) ? "-->" : "*/";
+      const open = source.startsWith("<!--", pos) ? "<!--" : "/*";
+      const close = open === "<!--" ? "-->" : "*/";
       const at = source.indexOf(close, pos);
+      const end = at === -1 ? source.length : at + close.length;
+      const lineStop = lineEnd(source, pos);
+      // A comment on one line with nothing after it becomes a `//` comment as it is.
+      const whole = at !== -1 && end <= lineStop && source.slice(end, lineStop).trim() === "";
+      const text = whole ? source.slice(pos + open.length, at).trim() : "";
       return {
         message: "comments are written as `// ...` to the end of the line",
-        end: at === -1 ? source.length : at + close.length,
+        end,
+        ...(whole ? { fix: { start: pos, end, text: text === "" ? "//" : `// ${text}` } } : {}),
       };
     }
     if (source[pos] === "<") {
@@ -113,9 +123,15 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
       };
     }
     if (source.startsWith("{{", pos)) {
+      const end = afterOnLine("}}", pos, pos + 2);
+      // A name alone, like `{{ work.title }}`, is the same value here.
+      const name = /^\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}\}$/.exec(
+        source.slice(pos, end),
+      );
       return {
         message: "output a value with `=value`; `{{ }}` is not used",
-        end: afterOnLine("}}", pos, pos + 2),
+        end,
+        ...(name === null ? {} : { fix: { start: pos, end, text: `=${name[1] ?? ""}` } }),
       };
     }
     if (source.startsWith("{%", pos)) {
@@ -126,7 +142,11 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
       };
     }
     if (source[pos] === "$") {
-      return { message: "write names without `$`, like `=title`", end: pos + 1 };
+      return {
+        message: "write names without `$`, like `=title`",
+        end: pos + 1,
+        fix: { start: pos, end: pos + 1, text: "" },
+      };
     }
     const word = /[A-Za-z_][A-Za-z0-9_]*/y;
     word.lastIndex = pos;
@@ -140,9 +160,13 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
     if (!/[A-Za-z0-9_"$(!]/.test(source[p] ?? "")) return undefined;
     const brace = source.indexOf("{", p);
     const end = lineEnd(source, p);
+    const replacement = ownValue(FOREIGN_REPLACEMENTS, match[0]);
     return {
       message: `\`${match[0]}\` is not used; ${hint}`,
       end: brace !== -1 && brace < end ? brace : end,
+      ...(replacement === undefined
+        ? {}
+        : { fix: { start: pos, end: pos + match[0].length, text: replacement } }),
     };
   };
 
@@ -179,6 +203,7 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
         "syntax/expression",
         "write `==` to compare values; a single `=` outputs a value",
         pos,
+        { start: pos, end: pos + 1, text: "==" },
       );
       pos++;
       return undefined;
@@ -450,7 +475,7 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
       } else {
         const foreign = foreignAt();
         if (foreign !== undefined) {
-          report("syntax/foreign", foreign.message, pos);
+          report("syntax/foreign", foreign.message, pos, foreign.fix);
           pos = foreign.end;
           // Read the block of a statement so its braces do not look unmatched.
           if (

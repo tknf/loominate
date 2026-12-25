@@ -1,5 +1,5 @@
 import { PARSE_LIMITS } from "./limits.ts";
-import type { Diagnostic, Expr, Literal, Loc, NamedValue } from "./ast.ts";
+import type { Diagnostic, Expr, Fix, Literal, Loc, NamedValue } from "./ast.ts";
 import { ARITHMETIC, PLUS } from "./hints.ts";
 import { isEscaped, readString, skipSpace } from "./source.ts";
 
@@ -9,6 +9,7 @@ export type ExprResult =
 
 const isStart = (c: string | undefined): boolean => c !== undefined && /[A-Za-z_]/.test(c);
 const isPart = (c: string | undefined): boolean => c !== undefined && /[A-Za-z0-9_]/.test(c);
+const isBlank = (c: string | undefined): boolean => c !== undefined && /\s/.test(c);
 const KEYWORDS = new Set(["and", "or", "not", "true", "false", "null", "if", "then", "else"]);
 
 class ExprError extends Error {
@@ -16,11 +17,19 @@ class ExprError extends Error {
   readonly code: string;
   /** Where parsing can go on; the callers continue after this offset. */
   readonly end: number;
-  constructor(offset: number, message: string, code = "syntax/expression", end = offset) {
+  readonly fix: Fix | undefined;
+  constructor(
+    offset: number,
+    message: string,
+    code = "syntax/expression",
+    end = offset,
+    fix?: Fix,
+  ) {
     super(message);
     this.offset = offset;
     this.code = code;
     this.end = end;
+    this.fix = fix;
   }
 }
 
@@ -35,6 +44,8 @@ export type StringResult =
       readonly message: string | undefined;
       readonly offset: number;
       readonly end: number;
+      /** The correction of the problem in an embedded value, when it has one. */
+      readonly fix?: Fix;
     };
 
 const EMBED_HINT = "`{value}` embeds a value in a string; write `\\{` for a literal `{`";
@@ -82,7 +93,13 @@ export const parseString = (
         return { ok: false, message: undefined, offset: start, end: source.length };
       }
       const reason = result.ok ? "missing `}` after the value" : result.diagnostic.message;
-      return { ok: false, message: `${reason}; ${EMBED_HINT}`, offset: p, end: whole.end };
+      return {
+        ok: false,
+        message: `${reason}; ${EMBED_HINT}`,
+        offset: p,
+        end: whole.end,
+        ...(result.ok || result.diagnostic.fix === undefined ? {} : { fix: result.diagnostic.fix }),
+      };
     }
     if (text !== "") parts.push(text);
     text = "";
@@ -222,7 +239,13 @@ export const parseExpr = (
       const string = parseString(source, pos, false, locate);
       if (!string.ok) {
         if (string.message === undefined) throw new ExprError(begin, "unclosed string");
-        throw new ExprError(string.offset, string.message, "syntax/embed", string.end - 1);
+        throw new ExprError(
+          string.offset,
+          string.message,
+          "syntax/embed",
+          string.end - 1,
+          string.fix,
+        );
       }
       pos = string.end;
       // Each embedded value counts toward the size of the expression.
@@ -232,7 +255,20 @@ export const parseExpr = (
     if (c === "-" || (c !== undefined && /[0-9]/.test(c))) {
       return { kind: "literal", value: parseNumber(), loc };
     }
-    if (c === "!") throw new ExprError(begin, "write `not value` instead of `!value`");
+    if (c === "!") {
+      throw new ExprError(begin, "write `not value` instead of `!value`", undefined, begin, {
+        start: begin,
+        end: begin + 1,
+        text: isBlank(source[begin + 1]) ? "not" : "not ",
+      });
+    }
+    if (c === "$" && isStart(source[pos + 1])) {
+      throw new ExprError(begin, "write names without `$`, like `title`", undefined, begin, {
+        start: begin,
+        end: begin + 1,
+        text: "",
+      });
+    }
     if (c === "(") {
       pos++;
       parens++;
@@ -346,7 +382,11 @@ export const parseExpr = (
       const next = peekSymbol(op);
       if (next !== undefined) {
         if ((op === "==" || op === "!=") && source[next] === "=") {
-          throw new ExprError(next, `write \`${op}\` instead of \`${op}=\``);
+          throw new ExprError(next, `write \`${op}\` instead of \`${op}=\``, undefined, next, {
+            start: next,
+            end: next + 1,
+            text: "",
+          });
         }
         pos = next;
         return { kind: "binary", op, left, right: parseCoalesce(), loc: left.loc };
@@ -403,8 +443,16 @@ export const parseExpr = (
     const p = skip(pos);
     const c = source[p];
     const next = source[p + 1];
-    if (c === "&" && next === "&") throw new ExprError(p, "write `and` instead of `&&`");
-    if (c === "|" && next === "|") throw new ExprError(p, "write `or` instead of `||`");
+    if ((c === "&" && next === "&") || (c === "|" && next === "|")) {
+      const word = c === "&" ? "and" : "or";
+      // The word needs a space on each side; the operator did not.
+      const text = `${isBlank(source[p - 1]) ? "" : " "}${word}${isBlank(source[p + 2]) ? "" : " "}`;
+      throw new ExprError(p, `write \`${word}\` instead of \`${c}${c}\``, undefined, p, {
+        start: p,
+        end: p + 2,
+        text,
+      });
+    }
     if (c === "?" && next !== "?") {
       throw new ExprError(p, "write `if cond then a else b` instead of `cond ? a : b`");
     }
@@ -426,6 +474,7 @@ export const parseExpr = (
           code: error.code,
           message: error.message,
           loc: locate(error.offset),
+          ...(error.fix === undefined ? {} : { fix: error.fix }),
         },
         end: error.end,
       };

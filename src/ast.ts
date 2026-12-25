@@ -152,10 +152,18 @@ export type Node =
     };
 
 /** Diagnostic returned by the parser and checker. */
+/**
+ * The one certain correction of a problem: the text from `start` to `end` becomes `text`. The
+ * offsets count UTF-16 code units in the source the diagnostic is in.
+ */
+export type Fix = { readonly start: number; readonly end: number; readonly text: string };
+
 export type Diagnostic = {
   readonly code: string;
   readonly message: string;
   readonly loc: Loc;
+  /** Present when the problem has one certain correction. */
+  readonly fix?: Fix;
 };
 
 export type ParseResult = {

@@ -111,7 +111,12 @@ export const parseElementHead = (
                   message: `unclosed quote in attribute \`${name}\``,
                   loc,
                 }
-              : { code: "syntax/embed", message: string.message, loc: locate(string.offset) },
+              : {
+                  code: "syntax/embed",
+                  message: string.message,
+                  loc: locate(string.offset),
+                  ...(string.fix === undefined ? {} : { fix: string.fix }),
+                },
           );
           p = string.end;
           if (string.message === undefined) break;
@@ -121,6 +126,7 @@ export const parseElementHead = (
         // A string followed by a filter, like `title="nav.home" | t`, is an expression.
         if (!/^[ \t]*\|(?!\|)/.test(source.slice(string.end, string.end + 64))) {
           const written = source.slice(p + 2, string.end - 2).trim();
+          const quote = p;
           p = string.end;
           const text = plainText(string.parts);
           const [only] = string.parts;
@@ -130,6 +136,12 @@ export const parseElementHead = (
               code: "syntax/quoted-expression",
               message: `write \`${name}=${written}\` without quotes and braces; quotes are for text with embedded values, like \`${name}="item-{id}"\``,
               loc,
+              // An inline `if` as a whole value is written in parentheses.
+              fix: {
+                start: quote,
+                end: string.end,
+                text: /^if\s/.test(written) ? `(${written})` : written,
+              },
             });
           }
           const value: AttrValue =
