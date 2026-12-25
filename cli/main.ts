@@ -41,8 +41,8 @@ includes the syntax tree and the diagnostics of each file. With --fix, problems 
 certain correction, such as \`&&\` for \`and\`, are corrected in the files before the check.
 
 render checks one template and writes its output for the data of a JSON file. Without --schema,
-the template takes the view that lists it in ${CONFIG_FILE}. The data is not validated against
-the schema, and platform components write nothing.
+the template takes the view that lists it in ${CONFIG_FILE}. Data that does not match the schema
+is reported and nothing is rendered. Platform components write nothing.
 
 fmt formats the given files, or every template and shared file listed in ${CONFIG_FILE}.
 With --check, it changes nothing and exits with 1 if a file is not formatted.`;
