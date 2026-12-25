@@ -19,6 +19,14 @@ const stringSchema = (value: string): JsonSchema => {
     : STRING_SCHEMA;
 };
 
+/**
+ * Type of a `let` value that is a string literal alone, such as `let base = "/books"`, or
+ * `undefined` for any other expression. The string has the same type as one written inside
+ * `object { }` or `array { }`.
+ */
+export const letStringSchema = (expr: Expr): JsonSchema | undefined =>
+  expr.kind === "literal" && typeof expr.value === "string" ? stringSchema(expr.value) : undefined;
+
 type Struct = Extract<Node, { kind: "struct" }>;
 type Let = Extract<Node, { kind: "let" }>;
 

@@ -200,6 +200,12 @@ describe("values embedded in strings", () => {
     expect(renderOf(source)).toBe('<a href="#sec-3"></a>');
   });
 
+  test("a relative URL written as a let value is a URL when passed on", () => {
+    expect(renderOf('let base = "/books"\na(href=base) { =base }')).toBe(
+      '<a href="/books">/books</a>',
+    );
+  });
+
   test("a URL list attribute checks the joined value when rendering", () => {
     const source = 'img(srcset="#a-{title}" alt="")';
     expect(renderOf(source, makeData({ title: "x" }))).toBe('<img srcset="#a-x" alt="">');

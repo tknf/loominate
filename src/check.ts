@@ -1,5 +1,5 @@
 import type { Attr, Diagnostic, Expr, Loc, Node } from "./ast.ts";
-import { letSchema, type LetHooks } from "./let-schema.ts";
+import { letSchema, letStringSchema, type LetHooks } from "./let-schema.ts";
 import { FOREIGN_FILTERS, FOREIGN_WORDS } from "./hints.ts";
 import { FORBIDDEN_ELEMENTS, KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
 import { BUILTIN_FILTERS, toFilterDefinition, type PlatformFilter } from "./filters.ts";
@@ -908,7 +908,7 @@ export const checkAndCompile = (
     }
     const schema =
       node.value.kind === "output"
-        ? valueSchema(node.value.expr, scope, guards)
+        ? (letStringSchema(node.value.expr) ?? valueSchema(node.value.expr, scope, guards))
         : letSchema(node.value, { scope, guards }, letHooks);
     const inner = new Map(scope);
     inner.set(node.name, {

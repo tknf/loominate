@@ -374,6 +374,10 @@ each m in menu { a(href=m.url) { =m.label } }`;
 
   test("a relative URL written in a let value can be used in URL attributes", () => {
     expect(codes('let u = object { "href": "/a" }\na(href=u.href) { }', schema)).toEqual([]);
+    expect(codes('let u = "/a"\na(href=u) { }', schema)).toEqual([]);
+    expect(codes('let u = "https://example.com"\na(href=u) { }', schema)).toContain(
+      "type/url-required",
+    );
     expect(
       codes('let u = object { "href": "https://example.com" }\na(href=u.href) { }', schema),
     ).toContain("type/url-required");

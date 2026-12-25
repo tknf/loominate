@@ -10,7 +10,7 @@ import {
   type OutputFormat,
 } from "./formats.ts";
 import { BOOLEAN_ATTRIBUTES, isComponentTag } from "./html.ts";
-import { letSchema, type LetHooks } from "./let-schema.ts";
+import { letSchema, letStringSchema, type LetHooks } from "./let-schema.ts";
 import {
   Escape,
   IR_VERSION,
@@ -297,7 +297,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     facts: Facts,
   ): JsonSchema | undefined =>
     node.value.kind === "output"
-      ? compileExpr(node.value.expr, env, facts).schema
+      ? (letStringSchema(node.value.expr) ?? compileExpr(node.value.expr, env, facts).schema)
       : letSchema(node.value, { env, facts }, letHooks);
 
   /** Compiles `let` and returns the environment of the nodes after it. */
