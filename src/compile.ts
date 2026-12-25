@@ -13,6 +13,7 @@ import { BOOLEAN_ATTRIBUTES, isComponentTag } from "./html.ts";
 import { letSchema, type LetHooks } from "./let-schema.ts";
 import {
   Escape,
+  IR_VERSION,
   type CExpr,
   type ComponentProgram,
   type LoopProperty,
@@ -98,8 +99,8 @@ const coalesceSchema = (
 
 export type CompileOptions = {
   readonly schema: JsonSchema;
-  readonly common: readonly string[];
-  readonly platformComponents: Readonly<Record<string, unknown>>;
+  readonly common?: readonly string[];
+  readonly platformComponents?: Readonly<Record<string, unknown>>;
   readonly filters?: Readonly<Record<string, PlatformFilter>>;
   /** The name of the output format. Defaults to `"html"`. */
   readonly format?: string;
@@ -568,7 +569,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
 
   const commonEnv = (): Map<string, Binding> => {
     const env = new Map<string, Binding>();
-    for (const name of options.common) {
+    for (const name of options.common ?? []) {
       const binding = rootEnv.get(name);
       if (binding !== undefined) env.set(name, binding);
     }
@@ -686,5 +687,12 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     return total;
   };
 
-  return { format: formatName, ops, components, slots, maxOps: countMax(ops, new Map()) };
+  return {
+    version: IR_VERSION,
+    format: formatName,
+    ops,
+    components,
+    slots,
+    maxOps: countMax(ops, new Map()),
+  };
 };

@@ -120,7 +120,26 @@ export type ComponentProgram = {
   readonly depth: number;
 };
 
+/**
+ * Version of the IR. It changes whenever a stored program of an older engine would not render
+ * correctly, so the engine can reject the program instead of producing wrong output.
+ */
+export const IR_VERSION = 1;
+
+/** Error thrown when a program was compiled for another IR version. Compile the template again. */
+export class IrVersionError extends Error {
+  readonly version: unknown;
+  constructor(version: unknown) {
+    super(
+      `the program has IR version ${String(version)}, but this engine renders version ${IR_VERSION}; compile the template again`,
+    );
+    this.version = version;
+  }
+}
+
 export type Program = {
+  /** The IR version the program was compiled for (`IR_VERSION`). */
+  readonly version: number;
   /** The name of the output format. The engine looks up its functions when rendering. */
   readonly format: string;
   readonly ops: readonly Op[];

@@ -46,10 +46,10 @@ export type CheckOptions = {
   /** Data schema for this view kind. */
   readonly schema: JsonSchema;
   /** Names of top-level fields common to all views and accessible from components. */
-  readonly common: readonly string[];
-  readonly platformComponents: Readonly<Record<string, PlatformComponent>>;
+  readonly common?: readonly string[];
+  readonly platformComponents?: Readonly<Record<string, PlatformComponent>>;
   /** Platform components that must be placed in this view kind. */
-  readonly requiredComponents: readonly string[];
+  readonly requiredComponents?: readonly string[];
   /** Filters registered by the platform. */
   readonly filters?: Readonly<Record<string, PlatformFilter>>;
   /** Message keys. When provided, keys passed to the `t` filter are validated against this list. */
@@ -195,7 +195,7 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
   const rootScope = new Map<string, Binding>();
   for (const [name, schema] of Object.entries(rootProps)) rootScope.set(name, { id: name, schema });
   const commonScope = new Map<string, Binding>();
-  for (const name of options.common) {
+  for (const name of options.common ?? []) {
     const schema = ownValue(rootProps, name);
     if (schema !== undefined) commonScope.set(name, { id: name, schema });
   }
@@ -1112,7 +1112,7 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
     if (definition === undefined) {
       const hint = closestName(node.tag, [
         ...definedComponents.keys(),
-        ...Object.keys(options.platformComponents),
+        ...Object.keys(options.platformComponents ?? {}),
       ]);
       report(
         "component/unknown",
@@ -1240,7 +1240,7 @@ export const check = (nodes: readonly Node[], options: CheckOptions): Diagnostic
       { name: definition.name, props: new Map(), unplaced: true },
     ]);
   }
-  for (const name of options.requiredComponents) {
+  for (const name of options.requiredComponents ?? []) {
     if (!used.has(name)) {
       report("component/required-missing", `required component ${name} is missing`, {
         line: 1,

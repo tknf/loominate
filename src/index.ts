@@ -24,7 +24,7 @@ export {
   type TextFormat,
   type TreeFormat,
 } from "./formats.ts";
-export type { Program } from "./ir.ts";
+export { IR_VERSION, IrVersionError, type Program } from "./ir.ts";
 export { DEFAULT_LIMITS, RenderLimitError, type Limits } from "./limits.ts";
 export { parse } from "./parse.ts";
 export {

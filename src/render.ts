@@ -6,7 +6,15 @@ import {
   type FilterDefinition,
   type FilterRunContext,
 } from "./filters.ts";
-import { Escape, type CExpr, type Op, type Program, type ValueRef } from "./ir.ts";
+import {
+  Escape,
+  IR_VERSION,
+  IrVersionError,
+  type CExpr,
+  type Op,
+  type Program,
+  type ValueRef,
+} from "./ir.ts";
 import { DEFAULT_LIMITS, RenderLimitError } from "./limits.ts";
 import { ownValue } from "./own.ts";
 import { isSafeCssValue, isSafeUrl } from "./url.ts";
@@ -29,9 +37,10 @@ const truthy = (v: unknown): boolean =>
   v !== undefined && v !== null && v !== false && v !== "" && !(Array.isArray(v) && v.length === 0);
 
 export type RenderOptions = {
-  readonly platform: Readonly<Record<string, PlatformRenderer>>;
-  /** Maximum number of operations. */
-  readonly limit: number;
+  /** Renderers of the platform components. */
+  readonly platform?: Readonly<Record<string, PlatformRenderer>>;
+  /** Maximum number of operations. Defaults to `DEFAULT_LIMITS.ops`. */
+  readonly limit?: number;
   /** Maximum output length in UTF-16 code units. */
   readonly maxOutput?: number;
   readonly filters?: Readonly<Record<string, PlatformFilterRunner>>;
@@ -94,7 +103,7 @@ class Renderer {
     this.data = data;
     this.options = options;
     this.format = format;
-    this.limit = options.limit;
+    this.limit = options.limit ?? DEFAULT_LIMITS.ops;
     this.maxOutput = options.maxOutput ?? DEFAULT_LIMITS.output;
     this.context = {
       timeZoneOffset: options.context?.timeZoneOffset ?? 0,
@@ -470,11 +479,14 @@ class Renderer {
 }
 
 /**
- * Executes the IR and returns the rendered HTML. Aborts if the operation count exceeds `limit`
- * or the output length exceeds `maxOutput`.
+ * Executes the IR and returns the rendered output. Aborts if the operation count exceeds `limit`
+ * or the output length exceeds `maxOutput`, and rejects a program of another IR version.
  * Filter calls count as one operation, and list filters also add the item count.
  */
-export const render = (program: Program, data: unknown, options: RenderOptions): string => {
+export const render = (program: Program, data: unknown, options: RenderOptions = {}): string => {
+  // A stored program may come from another engine version, so its version is checked at runtime.
+  const version: unknown = program.version;
+  if (version !== IR_VERSION) throw new IrVersionError(version);
   const format = resolveFormat(program.format, options.formats);
   if (format === undefined) throw new UnknownFormatError(program.format);
   const renderer = new Renderer(program, data, options, format);
