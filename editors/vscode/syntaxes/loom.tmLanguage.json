@@ -68,6 +68,7 @@
     },
     "expression": {
       "patterns": [
+        { "include": "#raw-string" },
         { "include": "#string" },
         {
           "name": "keyword.operator.logical.loom",
@@ -97,6 +98,11 @@
           "match": "\\b[a-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*\\b"
         }
       ]
+    },
+    "raw-string": {
+      "name": "string.quoted.triple.loom",
+      "begin": "\"\"\"",
+      "end": "\"\"\""
     },
     "string": {
       "name": "string.quoted.double.loom",

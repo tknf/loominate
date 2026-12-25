@@ -40,6 +40,7 @@ describe("editor grammar", () => {
       return found === undefined ? undefined : new RegExp(found.pattern).exec(text)?.[0];
     };
     expect(matchOf("comment.line.double-slash.loom", "p { } // note")).toBe("// note");
+    expect(matchOf("string.quoted.triple.loom", 'style { """a { }""" }')).toBe('"""');
     expect(matchOf("constant.character.escape.loom", "a \\{ b")).toBe("\\{");
     expect(matchOf("keyword.control.loom", "each w in works {")).toBe("each");
     expect(matchOf("constant.language.loom", "=x ?? null")).toBe("null");

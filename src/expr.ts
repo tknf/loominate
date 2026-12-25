@@ -1,7 +1,7 @@
 import { PARSE_LIMITS } from "./limits.ts";
 import type { Diagnostic, Expr, Fix, Literal, Loc, NamedValue } from "./ast.ts";
 import { ARITHMETIC, PLUS } from "./hints.ts";
-import { isEscaped, readString, skipSpace } from "./source.ts";
+import { isEscaped, RAW_QUOTE, readRawString, readString, skipSpace } from "./source.ts";
 
 export type ExprResult =
   | { readonly ok: true; readonly expr: Expr; readonly end: number }
@@ -71,7 +71,8 @@ const EMBED_HINT = "`{value}` embeds a value in a string; write `\\{` for a lite
 /**
  * Reads a string whose opening `"` is at `start`. `{expr}` embeds the value of an expression,
  * and `\"`, `\\`, and `\{` stand for `"`, `\`, and `{`. A string inside an embedded expression
- * cannot embed again, so the nesting of strings is bounded.
+ * cannot embed again, so the nesting of strings is bounded. A raw string (`"""..."""`) is text as
+ * written: it has no escapes and embeds nothing.
  */
 export const parseString = (
   source: string,
@@ -79,6 +80,12 @@ export const parseString = (
   multiline: boolean,
   locate: (offset: number) => Loc,
 ): StringResult => {
+  if (source.startsWith(RAW_QUOTE, start)) {
+    const raw = readRawString(source, start, multiline);
+    return raw === undefined
+      ? { ok: false, message: undefined, offset: start, end: source.length }
+      : { ok: true, parts: [raw.value], end: raw.end };
+  }
   const parts: (string | Expr)[] = [];
   let text = "";
   let p = start + 1;

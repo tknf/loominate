@@ -52,17 +52,43 @@ export const lineEnd = (source: string, pos: number): number => {
 /** Returns whether a backslash followed by `c` is an escape (`\"`, `\\`, or `\{`). */
 export const isEscaped = (c: string | undefined): boolean => c === '"' || c === "\\" || c === "{";
 
+/** Three quotes open and close a raw string: its text is taken as written. */
+export const RAW_QUOTE = '"""';
+
+/**
+ * Reads a raw string whose opening `"""` is at `start`. The text runs to the next `"""`, with no
+ * escapes and no embedded values. Returns `undefined` if the string is not closed, or if
+ * `multiline` is false and it spans lines. `end` is the offset after the closing `"""`.
+ */
+export const readRawString = (
+  source: string,
+  start: number,
+  multiline: boolean,
+): { readonly value: string; readonly end: number } | undefined => {
+  const from = start + RAW_QUOTE.length;
+  const close = source.indexOf(RAW_QUOTE, from);
+  if (close === -1) return undefined;
+  const value = source.slice(from, close);
+  if (!multiline && value.includes("\n")) return undefined;
+  return { value, end: close + RAW_QUOTE.length };
+};
+
 /**
  * Reads a string whose opening `"` is at `start`, without embedded values. `\"`, `\\`, and `\{`
  * stand for `"`, `\`, and `{`; any other backslash is kept. Returns `undefined` if the string is
  * not closed, or if `multiline` is false and a newline comes first. `end` is the offset after the
- * closing `"`, and `brace` is true when the string has a `{` written without a backslash.
+ * closing `"`, and `brace` is true when the string has a `{` written without a backslash. A raw
+ * string (`"""..."""`) is read as written.
  */
 export const readString = (
   source: string,
   start: number,
   multiline: boolean,
 ): { readonly value: string; readonly end: number; readonly brace: boolean } | undefined => {
+  if (source.startsWith(RAW_QUOTE, start)) {
+    const raw = readRawString(source, start, multiline);
+    return raw === undefined ? undefined : { ...raw, brace: false };
+  }
   let value = "";
   let brace = false;
   let from = start + 1;

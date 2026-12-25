@@ -1,4 +1,4 @@
-import { isEscaped } from "./source.ts";
+import { isEscaped, RAW_QUOTE } from "./source.ts";
 
 /**
  * Where a position of a template is: in code, in a `// ...` comment, in a string, in a value
@@ -26,6 +26,8 @@ export const scan = (
   onLine?: (offset: number, state: ScanState) => void,
 ): ScanState => {
   let context: ScanContext = "code";
+  /** True inside a raw string (`"""..."""`), which only its closing quotes end. */
+  let raw = false;
   const brackets: Bracket[] = [];
   onLine?.(0, { context, brackets });
   for (let p = 0; p < end; p++) {
@@ -39,22 +41,40 @@ export const scan = (
       case "comment":
         break;
       case "code":
-        if (c === '"') context = "string";
-        else if (c === "/" && source[p + 1] === "/") context = "comment";
+        if (c === '"') {
+          context = "string";
+          raw = source.startsWith(RAW_QUOTE, p);
+          if (raw) p += RAW_QUOTE.length - 1;
+        } else if (c === "/" && source[p + 1] === "/") context = "comment";
         else if (c === "{" || c === "(") brackets.push({ open: c, offset: p });
         else if (c === "}" || c === ")") brackets.pop();
         break;
       case "string":
-        if (c === "\\" && isEscaped(source[p + 1])) p++;
+        if (raw) {
+          if (source.startsWith(RAW_QUOTE, p)) {
+            context = "code";
+            raw = false;
+            p += RAW_QUOTE.length - 1;
+          }
+        } else if (c === "\\" && isEscaped(source[p + 1])) p++;
         else if (c === '"') context = "code";
         else if (c === "{") context = "embed";
         break;
       case "embed":
-        if (c === '"') context = "inner-string";
-        else if (c === "}") context = "string";
+        if (c === '"') {
+          context = "inner-string";
+          raw = source.startsWith(RAW_QUOTE, p);
+          if (raw) p += RAW_QUOTE.length - 1;
+        } else if (c === "}") context = "string";
         break;
       case "inner-string":
-        if (c === "\\" && isEscaped(source[p + 1])) p++;
+        if (raw) {
+          if (source.startsWith(RAW_QUOTE, p)) {
+            context = "embed";
+            raw = false;
+            p += RAW_QUOTE.length - 1;
+          }
+        } else if (c === "\\" && isEscaped(source[p + 1])) p++;
         else if (c === '"') context = "embed";
         break;
     }
