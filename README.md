@@ -44,21 +44,24 @@ Exported from `@tknf/loominate`:
 
 - High-level: `compileTemplate(source, options)`, `checkTemplate(source, options)` → `{ nodes, diagnostics }`, `checkShared(shared, options)` → `{ nodes, diagnostics }`
 - Low-level: `parse`, `check`, `compile`, `render(program, data, options?)` (`options.platform` is optional; `options.limit` defaults to `DEFAULT_LIMITS.ops`)
-- Editor support: `completeTemplate(source, offset, options)`, `hoverTemplate(source, offset, options)`, `formatTemplate(source)`, `typeLabel`, `scan`
+- Editor support: `completeTemplate(source, offset, options)`, `hoverTemplate(source, offset, options)`, `formatTemplate(source)`, `applyFixes(source, diagnostics)`, `fixTemplate(source)`, `typeLabel`, `scan`
 - Built-in formats: `HTML_FORMAT`, `JSON_FORMAT`, `CSV_FORMAT`, `TEXT_FORMAT`, `BUILTIN_FORMATS`
 - Limits and IR version: `DEFAULT_LIMITS`, `RenderLimitError`, `IR_VERSION`, `IrVersionError`
-- Types: `OutputFormat`, `TreeFormat`, `DataFormat`, `TableFormat`, `TextFormat`, `JsonSchema`, `Diagnostic`, `Program`, `Completion`, `Hover`, `ScanContext`, `ScanState`, `SharedSources`, `CheckObserver`
+- Types: `OutputFormat`, `TreeFormat`, `DataFormat`, `TableFormat`, `TextFormat`, `JsonSchema`, `Diagnostic`, `Fix`, `Program`, `Completion`, `Hover`, `ScanContext`, `ScanState`, `SharedSources`, `CheckObserver`
 
-In `checkTemplate` and `compileTemplate` options, `common`, `platformComponents`, `requiredComponents`, and `shared` are optional. `shared` maps source names to source text (`SharedSources`) for shared component definitions. To register custom output formats, pass `formats: { name: OutputFormat }` to check/compile options and to render options.
+In `checkTemplate` and `compileTemplate` options, `common`, `platformComponents`, `requiredComponents`, `shared`, `messages`, and `messageKeys` are optional. `shared` maps source names to source text (`SharedSources`) for shared component definitions. `messages` maps message keys to message strings (in any one language) so the checker can verify both `t` keys and placeholders; `messageKeys` lists known keys alone without placeholder checks. At render time, pass messages with `render(program, data, { context: { messages } })`. `applyFixes(source, diagnostics)` applies the `fix` field of each diagnostic, skipping fixes that overlap one already applied or have invalid offsets; `fixTemplate(source)` repeatedly applies parser diagnostic fixes (up to 50 passes). To register custom output formats, pass `formats: { name: OutputFormat }` to check/compile options and to render options.
 
 ## Language Features
 
 - **Line comments**: `//` starts a comment running to the end of the line (standalone, after a node or `{`, inside `( )`, or after a condition, list, or `let`). `//` inside a string is text, and there are no block comments.
 - **Values embedded in strings**: `{expr}` embeds a non-null string or number in text nodes, quoted attribute values, expression string literals, and data-form strings (e.g. `li(id="tag-{count}")` or `p { "Total: {count} items" }`), including filters, `??`, and inline `if`. Use `\{` for a literal `{`; `\"` and `\\` are also escaped. A URL attribute accepts embedded values only when the string starts with `#`.
-- **Multi-line layout**: attribute lists inside `( )` and parenthesized expressions may span multiple lines.
+- **Multi-line layout**: attribute lists inside `( )`, component prop lists, filter argument lists, and parenthesized expressions may span multiple lines.
 - **Inline conditionals**: `if cond then a else if cond2 then b else c` (with optional `else`) inside expressions.
 - **Conditional attributes & repeated `class`**: attributes accept `if cond`, are omitted on `null` (and on `false` for HTML boolean attributes and `hidden`), and `class` may be specified multiple times alongside `.name` shorthand.
 - **Named values (`let`)**: `let name = value` with expressions, `object { }`, or `array { }` to filter and reshape lists within static complexity bounds.
+- **Component content (`=slot`)**: placements can pass content in braces (`Card(title=work.title) { p { =work.summary } }`, or `Panel { ... }` without props), output with `=slot` in the component body in element tree formats (such as HTML).
+- **Default prop values**: component definitions may give props literal defaults (`component Badge(label, tone = "plain", note = null) { ... }`), allowing placements to omit them.
+- **Message placeholders (`t`)**: pass named values to localized messages (`="cart.items" | t(count=cart.count, name=user.name)`), checked against `CheckOptions.messages` when provided.
 
 ## Output Formats
 
@@ -80,19 +83,26 @@ Built-in formats cover four base shapes: `html` (element tree), `json` (data), `
 ## CLI and Language Server
 
 ```sh
-loominate check [--config <file>] [--json]
-loominate check <file> --schema <schema.json> [--format <name>] [--common <a,b>] [--shared <a.loom,b.loom>] [--json]
+loominate check [--config <file>] [--fix] [--json]
+loominate check <file> --schema <schema.json> [--format <name>] [--common <a,b>] [--shared <a.loom,b.loom>] [--messages <messages.json>] [--fix] [--json]
+loominate render <file> --data <data.json> [--config <file>]
+loominate render <file> --data <data.json> --schema <schema.json> [--format <name>] [--common <a,b>] [--shared <a.loom,b.loom>] [--messages <messages.json>]
 loominate fmt [--config <file>] [--check] [<file> ...]
 loominate lsp [--config <file>]
 ```
 
-Diagnostic lines follow `file:line:column code message`. With `--json`, the CLI prints `{ "file", "nodes", "diagnostics" }` (the syntax tree and the diagnostics) for each file. `loominate check` also checks each shared file on its own; when checking a template, a diagnostic inside a shared file names both that file and the template that places the component. `loominate fmt` formats the given files or every template and shared file in `loominate.config.json`; with `--check` it changes nothing and exits with `1` if a file is not formatted. Run `loominate check --help` to print the usage. Exit code is `1` when problems are found and `2` on usage errors.
+Diagnostic lines follow `file:line:column code message`. With `--json`, the CLI prints `{ "file", "nodes", "diagnostics" }` (the syntax tree and the diagnostics) for each file. `loominate check` also checks each shared file on its own; when checking a template, a diagnostic inside a shared file names both that file and the template that places the component. With `--fix`, `loominate check` corrects templates and shared files in place before the check, prints `Fixed N file(s)` on standard error, and then reports any remaining problems with the usual exit code.
 
-Example `loominate.config.json` (paths are relative to the configuration file):
+`loominate render` checks one template and writes its rendered output for a JSON data file to standard output. Without `--schema`, it uses the view that lists the template in `loominate.config.json`; a template not listed in any view produces an error asking for `--schema`. If the template has problems, they are printed in the same format as `check` and the exit code is `1`. A render that exceeds a limit also exits with `1`. The data is not validated against the schema. Platform components write nothing because the command has no platform renderers; the names of any that are rendered are listed on standard error. The output is written as is; when standard output is a terminal, a trailing newline is added if absent. The messages `t` returns come from `messages` in the configuration or from `--messages`.
+
+`loominate fmt` formats the given files or every template and shared file in `loominate.config.json`; with `--check` it changes nothing and exits with `1` if a file is not formatted. Run `loominate check --help` to print the usage. Exit code is `1` when problems are found and `2` on usage errors.
+
+Example `loominate.config.json` (paths are relative to the configuration file; `messages` names a JSON file mapping keys to message strings, used by `check`, `render`, and the language server as the `messages` option; `messageKeys` is also supported):
 
 ```json
 {
   "common": ["site"],
+  "messages": "messages/en.json",
   "platformComponents": { "Cart": { "props": ["productId"] } },
   "views": [
     {
@@ -106,9 +116,9 @@ Example `loominate.config.json` (paths are relative to the configuration file):
 }
 ```
 
-The language server (`loominate lsp`) provides diagnostics, completion, hover, and formatting over stdio, checking open templates and open shared files using the view that lists them in the nearest configuration file; other templates are only parsed.
+The language server (`loominate lsp`) provides diagnostics, completion, hover, formatting, and quick fixes over stdio, checking open templates and open shared files using the view that lists them in the nearest configuration file; other templates are only parsed. Any editor with an LSP client can start `loominate lsp` over standard input and output directly.
 
-The `editors/vscode` directory contains a VS Code extension with a TextMate grammar (`editors/vscode/syntaxes/loom.tmLanguage.json`) and language configuration for `.loom` files (syntax highlighting, bracket matching, `//` comments). Copy or link it into the VS Code extensions directory to use it.
+The `editors/vscode` directory contains a VS Code extension (requires VS Code 1.82 or later) that provides syntax highlighting (TextMate grammar `editors/vscode/syntaxes/loom.tmLanguage.json` and language configuration) and starts `loominate lsp` for `.loom` files in trusted workspaces. It chooses the server command in order: `loominate.server.path` if set, `node_modules/.bin/loominate` in a workspace folder, or `loominate` on `PATH`. See [`editors/vscode/README.md`](./editors/vscode/README.md) for details and packaging instructions.
 
 ## Specification
 
