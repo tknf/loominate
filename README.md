@@ -38,6 +38,45 @@ if (!result.ok) {
 }
 ```
 
+## Trusted Templates
+
+The default HTML rules are for templates whose authors the platform does not trust. When the platform trusts its templates, pass `security: false` to render a whole page (an `html` element is output with `<!DOCTYPE html>`):
+
+```ts
+import { compileTemplate } from "@tknf/loominate";
+
+const source = `html(lang="en") {
+  head {
+    meta(charset="utf-8")
+    title { =title }
+    link(rel="stylesheet" href="/site.css")
+    style { "body \\{ margin: 0 }" }
+  }
+  body {
+    h1 { =title }
+    script(src="/app.js")
+  }
+}`;
+
+const result = compileTemplate(source, { schema, security: false });
+```
+
+You can also relax individual rules using `DEFAULT_SECURITY`, and turn off optional rules with `disable`:
+
+```ts
+import { DEFAULT_SECURITY, compileTemplate } from "@tknf/loominate";
+
+const result = compileTemplate(source, {
+  schema,
+  security: {
+    forbiddenElements: DEFAULT_SECURITY.forbiddenElements.filter((el) => el !== "form"),
+    urlSchemes: [...DEFAULT_SECURITY.urlSchemes, "tel"],
+    externalResources: true,
+  },
+  disable: ["a11y/img-alt"],
+});
+```
+
 ## Public API
 
 Exported from `@tknf/loominate`:
@@ -46,10 +85,11 @@ Exported from `@tknf/loominate`:
 - Low-level: `parse`, `check`, `compile`, `render(program, data, options?)` (`options.platform` is optional; `options.limit` defaults to `DEFAULT_LIMITS.ops`)
 - Editor support: `completeTemplate(source, offset, options)`, `hoverTemplate(source, offset, options)`, `formatTemplate(source)`, `applyFixes(source, diagnostics)`, `fixTemplate(source)`, `typeLabel`, `scan`
 - Built-in formats: `HTML_FORMAT`, `JSON_FORMAT`, `CSV_FORMAT`, `TEXT_FORMAT`, `BUILTIN_FORMATS`
+- Security defaults: `DEFAULT_SECURITY`
 - Limits and IR version: `DEFAULT_LIMITS`, `RenderLimitError`, `IR_VERSION`, `IrVersionError`
-- Types: `OutputFormat`, `TreeFormat`, `DataFormat`, `TableFormat`, `TextFormat`, `JsonSchema`, `Diagnostic`, `Fix`, `Program`, `Completion`, `Hover`, `ScanContext`, `ScanState`, `SharedSources`, `CheckObserver`
+- Types: `OutputFormat`, `TreeFormat`, `DataFormat`, `TableFormat`, `TextFormat`, `JsonSchema`, `Diagnostic`, `Fix`, `Suggestion`, `Program`, `Completion`, `Hover`, `ScanContext`, `ScanState`, `SharedSources`, `CheckObserver`, `SecurityRules`, `OptionalRule`
 
-In `checkTemplate` and `compileTemplate` options, `common`, `platformComponents`, `requiredComponents`, `shared`, `messages`, and `messageKeys` are optional. `shared` maps source names to source text (`SharedSources`) for shared component definitions. `messages` maps message keys to message strings (in any one language) so the checker can verify both `t` keys and placeholders; `messageKeys` lists known keys alone without placeholder checks. At render time, pass messages with `render(program, data, { context: { messages } })`. `applyFixes(source, diagnostics)` applies the `fix` field of each diagnostic, skipping fixes that overlap one already applied or have invalid offsets; `fixTemplate(source)` repeatedly applies parser diagnostic fixes (up to 50 passes). To register custom output formats, pass `formats: { name: OutputFormat }` to check/compile options and to render options.
+In `checkTemplate` and `compileTemplate` options, `common`, `platformComponents`, `requiredComponents`, `shared`, `messages`, `messageKeys`, `security`, and `disable` are optional. `shared` maps source names to source text (`SharedSources`) for shared component definitions. `messages` maps message keys to message strings (in any one language) so the checker can verify both `t` keys and placeholders; `messageKeys` lists known keys alone without placeholder checks. At render time, pass messages with `render(program, data, { context: { messages } })`. `applyFixes(source, diagnostics)` applies the `fix` field of each diagnostic, skipping fixes that overlap one already applied or have invalid offsets; `fixTemplate(source)` repeatedly applies parser diagnostic fixes (up to 50 passes). Both ignore `suggestion`, which is a closest-name guess (offered as a non-preferred quick fix in `loominate lsp`). To register custom output formats, pass `formats: { name: OutputFormat }` to check/compile options and to render options.
 
 ## Language Features
 
@@ -62,6 +102,7 @@ In `checkTemplate` and `compileTemplate` options, `common`, `platformComponents`
 - **Component content (`=slot`)**: placements can pass content in braces (`Card(title=work.title) { p { =work.summary } }`, or `Panel { ... }` without props), output with `=slot` in the component body in element tree formats (such as HTML).
 - **Default prop values**: component definitions may give props literal defaults (`component Badge(label, tone = "plain", note = null) { ... }`), allowing placements to omit them.
 - **Message placeholders (`t`)**: pass named values to localized messages (`="cart.items" | t(count=cart.count, name=user.name)`), checked against `CheckOptions.messages` when provided.
+- **List item by position (`nth`)**: `works | nth(2)` returns the item at a 1-based position (a literal whole number from 1), or `null` if out of range.
 
 ## Output Formats
 
@@ -97,7 +138,7 @@ Diagnostic lines follow `file:line:column code message`. With `--json`, the CLI 
 
 `loominate fmt` formats the given files or every template and shared file in `loominate.config.json`; with `--check` it changes nothing and exits with `1` if a file is not formatted. Run `loominate check --help` to print the usage. Exit code is `1` when problems are found and `2` on usage errors.
 
-Example `loominate.config.json` (paths are relative to the configuration file; `messages` names a JSON file mapping keys to message strings, used by `check`, `render`, and the language server as the `messages` option; `messageKeys` is also supported):
+Example `loominate.config.json` (paths are relative to the configuration file; `messages` names a JSON file mapping keys to message strings, used by `check`, `render`, and the language server as the `messages` option; `messageKeys` is also supported; optional top-level `security` accepts `false` or an object with `forbiddenElements`, `forbiddenAttributes`, `urlSchemes`, and `externalResources`, and `disable` accepts an array containing any of `a11y/img-alt`, `structure/unknown-element`, and `schema/description`):
 
 ```json
 {
