@@ -11,6 +11,7 @@ import {
 } from "./formats.ts";
 import { BOOLEAN_ATTRIBUTES, isComponentTag } from "./html.ts";
 import { letSchema, type LetHooks } from "./let-schema.ts";
+import { defaultProps } from "./props.ts";
 import { isSlotOutput, SLOT } from "./slot.ts";
 import {
   Escape,
@@ -491,6 +492,19 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     );
   };
 
+  /**
+   * True for a condition on a value that is always null, such as a prop left at a `null`
+   * default: the condition never holds.
+   */
+  const neverHolds = (test: Expr, env: Env, facts: Facts): boolean => {
+    if (test.kind === "binary" && test.op === "and") {
+      return neverHolds(test.left, env, facts) || neverHolds(test.right, env, facts);
+    }
+    if (test.kind !== "path") return false;
+    const { schema } = compileExpr(test, env, facts);
+    return schema !== undefined && describe(schema).kind === "null";
+  };
+
   const compileNode = (node: Node, env: Env, facts: Facts, out: Op[]): void => {
     switch (node.kind) {
       case "text":
@@ -577,6 +591,12 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         return;
       }
       case "if": {
+        if (neverHolds(node.test, env, facts)) {
+          // The first branch is never reached, so only the other one is compiled. The checker
+          // does not check the uses of the value there, and they may have no bound.
+          compileList(node.alternate, env, facts, out);
+          return;
+        }
         const consequent: Op[] = [];
         const alternate: Op[] = [];
         const consequentFacts = new Set([...facts, ...guardsOf(node.test, (e) => keyOf(e, env))]);
@@ -674,9 +694,10 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     }
     const definition = definitions.get(node.tag);
     if (definition === undefined) return;
+    const attrs = [...node.attrs, ...defaultProps(definition, node.attrs, node.loc)];
     const args = definition.props.map((prop) =>
       propValue(
-        node.attrs.find((a) => a.name === prop),
+        attrs.find((a) => a.name === prop),
         env,
         facts,
       ),

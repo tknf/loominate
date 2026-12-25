@@ -1,4 +1,13 @@
-import type { BaseForm, Diagnostic, Expr, Loc, Node, ParseResult, StructType } from "./ast.ts";
+import type {
+  BaseForm,
+  Diagnostic,
+  Expr,
+  Literal,
+  Loc,
+  Node,
+  ParseResult,
+  StructType,
+} from "./ast.ts";
 import { parseExpr, parseString, plainText, stringExpr, type StringParts } from "./expr.ts";
 import { parseElementHead } from "./parse-inline.ts";
 import { FOREIGN_WORDS } from "./hints.ts";
@@ -194,6 +203,52 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
   /** Returns the structure keyword of the base form at the current position. */
   const structAt = (): StructType | undefined => STRUCTS[form()].find((type) => wordAt(type));
 
+  /**
+   * Parses the props of a component definition, such as `(title, tone = "plain")`, when the
+   * current position is at `(`. A prop may have a default, which must be a literal.
+   */
+  const parseProps = (): {
+    readonly props: string[];
+    readonly defaults: { readonly name: string; readonly value: Literal }[];
+  } => {
+    const props: string[] = [];
+    const defaults: { readonly name: string; readonly value: Literal }[] = [];
+    if (source[pos] !== "(") return { props, defaults };
+    pos++;
+    for (;;) {
+      skipWs();
+      const c = source[pos];
+      if (c === undefined) {
+        report("syntax/block", "expected `)` after the props of the component", pos);
+        break;
+      }
+      pos++;
+      if (c === ")") break;
+      if (c === ",") continue;
+      const begin = pos - 1;
+      while (pos < source.length && !/[,)=]/.test(source[pos] ?? "")) pos++;
+      const name = source.slice(begin, pos).trim();
+      if (name !== "") props.push(name);
+      if (source[pos] !== "=") continue;
+      const result = parseExpr(source, pos + 1, locate);
+      if (!result.ok) {
+        diagnostics.push(result.diagnostic);
+        pos = result.end + 1;
+      } else {
+        pos = result.end;
+        if (result.expr.kind === "literal") defaults.push({ name, value: result.expr.value });
+        else {
+          report(
+            "syntax/default",
+            `the default of prop \`${name}\` must be a string without embedded values, a number, \`true\`, \`false\`, or \`null\``,
+            begin,
+          );
+        }
+      }
+    }
+    return { props, defaults };
+  };
+
   /** Parses the value of an object member: `=expr`, `"string"`, `object { }`, or `array { }`. */
   const parseValue = (depth: number): Node | undefined => {
     skipWs();
@@ -357,7 +412,7 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
         }
         nodes.push({ kind: "each", list, item: match[1], body, alternate, loc });
       } else if (wordAt("component")) {
-        const header = /component\s+([A-Z][A-Za-z0-9]*)\s*(?:\(([^)]*)\))?(?:\s+depth\s+(\d+))?/y;
+        const header = /component\s+([A-Z][A-Za-z0-9]*)\s*/y;
         header.lastIndex = pos;
         const match = header.exec(source);
         if (match === null || match[1] === undefined) {
@@ -373,16 +428,25 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
           );
         }
         pos += match[0].length;
-        const props = (match[2] ?? "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter((s) => s !== "");
-        const componentDepth = match[3] === undefined ? undefined : Number(match[3]);
+        const { props, defaults } = parseProps();
+        const depthPattern = /\s*depth\s+(\d+)/y;
+        depthPattern.lastIndex = pos;
+        const depthMatch = depthPattern.exec(source);
+        if (depthMatch !== null) pos += depthMatch[0].length;
+        const componentDepth = depthMatch?.[1] === undefined ? undefined : Number(depthMatch[1]);
         if (componentDepth !== undefined && (componentDepth < 1 || componentDepth > MAX_DEPTH)) {
           report("syntax/depth", `depth limit must be an integer from 1 to ${MAX_DEPTH}`, pos);
         }
         const body = parseBraced("component", depth);
-        nodes.push({ kind: "component", name: match[1], props, depth: componentDepth, body, loc });
+        nodes.push({
+          kind: "component",
+          name: match[1],
+          props,
+          ...(defaults.length === 0 ? {} : { defaults }),
+          depth: componentDepth,
+          body,
+          loc,
+        });
       } else {
         const foreign = foreignAt();
         if (foreign !== undefined) {

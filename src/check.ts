@@ -10,6 +10,7 @@ import type { Program } from "./ir.ts";
 import { BUILTIN_FORMATS, HTML_FORMAT, resolveFormat, type OutputFormat } from "./formats.ts";
 import { checkStructure } from "./structure.ts";
 import { placementsIn } from "./nesting.ts";
+import { defaultProps } from "./props.ts";
 import { createExpansion, isSlotOutput, SLOT, usesSlot } from "./slot.ts";
 import type { SharedSources } from "./shared.ts";
 import { DEFAULT_LIMITS, type Limits } from "./limits.ts";
@@ -147,6 +148,13 @@ const LINK_ELEMENTS = new Set(["a", "area"]);
 const isResourceAttribute = (tag: string, name: string): boolean =>
   RESOURCE_ATTRIBUTES.has(name) ||
   ((name === "href" || name === "xlink:href") && !LINK_ELEMENTS.has(tag));
+
+/**
+ * True for a value that is always null, such as a prop left at a `null` default, inside a
+ * condition that checked it. That place is never reached, so its uses are not reported.
+ */
+const isUnreached = (value: Described, key: string, guards: Guards): boolean =>
+  value.kind === "null" && guards.has(key);
 
 const NUMBER_SCHEMA: JsonSchema = { type: "number", description: "number" };
 const SLOT_BINDING: Binding = {
@@ -381,6 +389,7 @@ export const checkAndCompile = (
         loc,
       );
     }
+    if (isUnreached(current, key, guards)) return;
     switch (position) {
       case "attr":
         if (current.kind === "boolean" || current.kind === "null") break;
@@ -525,6 +534,7 @@ export const checkAndCompile = (
         }
         // Unknown types come from earlier errors or unplaced component props.
         if (input === undefined || input.kind === "unknown") return undefined;
+        if (isUnreached(input, input.key, guards)) return undefined;
         if (input.nullable && !guards.has(input.key)) {
           report(
             "type/nullable",
@@ -617,7 +627,7 @@ export const checkAndCompile = (
           expr.loc,
         );
       }
-      if (current.kind === "unknown") return undefined;
+      if (current.kind === "unknown" || isUnreached(current, key, guards)) return undefined;
       if (current.kind !== "object") {
         const sized =
           (current.kind === "array" || current.kind === "string") &&
@@ -1302,7 +1312,9 @@ export const checkAndCompile = (
     inner.set(SLOT, SLOT_BINDING);
     const innerGuards = new Set<string>();
     const propSchemas = new Map<string, TypedValue>();
-    for (const attr of node.attrs) {
+    // A prop left out is checked with its default, exactly as if the placement passed it.
+    const defaulted = defaultProps(definition, node.attrs, node.loc);
+    for (const attr of [...node.attrs, ...defaulted]) {
       if (!definition.props.includes(attr.name)) {
         report("component/unknown-prop", `${node.tag} has no prop \`${attr.name}\``, attr.loc);
         continue;
@@ -1326,7 +1338,7 @@ export const checkAndCompile = (
       if (guarded) innerGuards.add(id);
     }
     for (const prop of definition.props) {
-      if (!node.attrs.some((a) => a.name === prop)) {
+      if (![...node.attrs, ...defaulted].some((a) => a.name === prop)) {
         report("component/missing-prop", `${node.tag} is missing prop \`${prop}\``, node.loc);
       }
     }

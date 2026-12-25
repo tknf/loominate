@@ -136,6 +136,8 @@ export type Node =
       readonly kind: "component";
       readonly name: string;
       readonly props: readonly string[];
+      /** The props written with a default, such as `tone = "plain"`. Absent when there are none. */
+      readonly defaults?: readonly { readonly name: string; readonly value: Literal }[];
       /** Maximum self-placement depth. Components without a depth cannot recurse. */
       readonly depth: number | undefined;
       readonly body: readonly Node[];
