@@ -570,7 +570,8 @@ export const checkAndCompile = (
         // Unknown types come from earlier errors or unplaced component props.
         if (input === undefined || input.kind === "unknown") return undefined;
         if (isUnreached(input, input.key, guards)) return undefined;
-        if (input.nullable && !guards.has(input.key)) {
+        // `json` writes null as `null`.
+        if (input.nullable && !guards.has(input.key) && expr.name !== "json") {
           report(
             "type/nullable",
             `\`${input.key}\` may be null; check it before applying a filter`,
@@ -1254,10 +1255,19 @@ export const checkAndCompile = (
       } else if (node.kind === "each") {
         checkRawText(tag, node.body);
         checkRawText(tag, node.alternate);
+      } else if (
+        tag === "script" &&
+        node.kind === "output" &&
+        node.expr.kind === "filter" &&
+        node.expr.name === "json"
+      ) {
+        // A value written as JSON is escaped so that it cannot end the element.
       } else if (node.kind !== "text") {
         report(
           "structure/raw-text",
-          `<${tag}> holds only text, which is output as written; pass a value through an attribute of an element, like \`data-id=id\``,
+          tag === "script"
+            ? "<script> holds only text, which is output as written, or a value written as JSON, like `=item | json`; pass any other value through an attribute of an element, like `data-id=id`"
+            : `<${tag}> holds only text, which is output as written; pass a value through an attribute of an element, like \`data-id=id\``,
           node.loc,
         );
       } else if (

@@ -16,6 +16,7 @@ import {
   type ValueRef,
 } from "./ir.ts";
 import { DEFAULT_LIMITS, RenderLimitError } from "./limits.ts";
+import { escapeScript, writeJson } from "./json.ts";
 import { defaultPlural, fillMessage, messageText } from "./message.ts";
 import { ownValue } from "./own.ts";
 import { hasSchemeOf, isSafeCssValue, isSafeUrl } from "./url.ts";
@@ -210,6 +211,10 @@ class Renderer {
         }
         return result;
       }
+      case "json": {
+        const value = this.evaluate(e.e);
+        return writeJson(value, e.shape, () => this.tick(1), this.maxOutput);
+      }
       case "msg": {
         const key = this.evaluate(e.key);
         this.tick(1);
@@ -265,7 +270,8 @@ class Renderer {
       const { schemes } = this;
       const safe = schemes === undefined ? isSafeUrl(s, list) : hasSchemeOf(s, list, schemes);
       this.write(escapeAttr(safe ? s : UNSAFE_URL_REPLACEMENT));
-    } else this.write(s);
+    } else if (esc === Escape.script) this.write(escapeScript(s));
+    else this.write(s);
   }
 
   /** Data form: outputs the item separator when the innermost container is an array. */

@@ -1,3 +1,4 @@
+import { shapeOf } from "./json.ts";
 import { resolveSecurity, type SecurityRules } from "./security.ts";
 import type { Attr, Expr, Node } from "./ast.ts";
 import { BUILTIN_FILTERS, filterKey, toFilterDefinition, type PlatformFilter } from "./filters.ts";
@@ -245,6 +246,16 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
             schema,
             cost: values.reduce((sum, value) => sum + value.cost, input.cost + 1),
           };
+        }
+        if (expr.name === "json" && input.schema !== undefined) {
+          const shape = shapeOf(input.schema);
+          if (shape.ok) {
+            return {
+              e: { k: "json", e: input.e, shape: shape.shape },
+              schema,
+              cost: input.cost + shape.size,
+            };
+          }
         }
         return {
           e: { k: "f", name: expr.name, input: input.e, args: expr.args },
@@ -603,7 +614,9 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
           return;
         }
         const { e, schema, cost } = compileExpr(node.expr, env, facts);
-        pushOp(out, { k: "out", e, esc: isHtml ? escapeOf(schema) : Escape.text }, cost);
+        // The only value the text of a `script` element takes is JSON.
+        const esc = rawText > 0 ? Escape.script : isHtml ? escapeOf(schema) : Escape.text;
+        pushOp(out, { k: "out", e, esc }, cost);
         return;
       }
       case "if": {

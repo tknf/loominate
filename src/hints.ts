@@ -147,7 +147,6 @@ export const FOREIGN_FILTERS: Readonly<Record<string, string>> = {
   strip_html: REGISTER,
   newline_to_br: REGISTER,
   nl2br: REGISTER,
-  json: REGISTER,
   url_encode: REGISTER,
   money: REGISTER,
   currency: REGISTER,

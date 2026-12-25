@@ -1,3 +1,4 @@
+import type { Shape } from "./json.ts";
 import type { BinaryOp, Literal } from "./ast.ts";
 
 /** Value reference. `root` is -1 for the root data, or a non-negative slot index. */
@@ -23,6 +24,8 @@ export type CExpr =
       readonly key: CExpr;
       readonly values: readonly { readonly name: string; readonly e: CExpr }[];
     }
+  /** The value written as JSON by its shape. */
+  | { readonly k: "json"; readonly e: CExpr; readonly shape: Shape }
   /** `loop` property for the loop whose item is stored in `slot`. */
   | { readonly k: "lp"; readonly slot: number; readonly p: LoopProperty }
   | { readonly k: "range"; readonly from: number; readonly to: number }
@@ -35,8 +38,9 @@ export type CExpr =
 /**
  * `urlList` checks every URL in attributes that accept multiple URLs, such as `srcset`.
  * `css` checks `url()` in attributes parsed as CSS values, such as SVG `fill`.
+ * `script` escapes JSON for the text of a `script` element.
  */
-export const Escape = { text: 0, attr: 1, url: 2, html: 3, urlList: 4, css: 5 } as const;
+export const Escape = { text: 0, attr: 1, url: 2, html: 3, urlList: 4, css: 5, script: 6 } as const;
 export type Escape = (typeof Escape)[keyof typeof Escape];
 
 /**
@@ -132,7 +136,7 @@ export type ComponentProgram = {
  * Version of the IR. It changes whenever a stored program of an older engine would not render
  * correctly, so the engine can reject the program instead of producing wrong output.
  */
-export const IR_VERSION = 3;
+export const IR_VERSION = 4;
 
 /** Error thrown when a program was compiled for another IR version. Compile the template again. */
 export class IrVersionError extends Error {

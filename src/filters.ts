@@ -1,5 +1,6 @@
 import type { Literal } from "./ast.ts";
 import { RenderLimitError } from "./limits.ts";
+import { shapeOf } from "./json.ts";
 import { messageText, type Messages } from "./message.ts";
 import { ownValue } from "./own.ts";
 import {
@@ -339,6 +340,16 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
           ? fail("takes no arguments")
           : ok(STRING),
     run: (input) => (typeof input === "number" ? formatNumber(input) : input),
+    perItem: false,
+  },
+  json: {
+    // The compiler writes the value by the shape of its type; this filter only checks the type.
+    check: (input, args) => {
+      if (args.length > 0) return fail("takes no arguments");
+      const shape = shapeOf(input.schema);
+      return shape.ok ? ok(STRING) : fail(shape.message);
+    },
+    run: () => "",
     perItem: false,
   },
   t: {
