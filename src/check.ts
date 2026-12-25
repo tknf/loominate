@@ -255,7 +255,12 @@ export const checkAndCompile = (
   if (structureError !== undefined) return { diagnostics: [structureError] };
   const linkedSchema = linkSchema(options.schema);
   // Validate schema bounds first because later checks rely on them (e.g. maxItems).
-  diagnostics.push(...validateSchema(linkedSchema, !disabled.has("schema/description")));
+  diagnostics.push(
+    ...validateSchema(linkedSchema, {
+      descriptions: !disabled.has("schema/description"),
+      maxItems: !disabled.has("schema/max-items"),
+    }),
+  );
   const rootProps = linkedSchema.properties ?? {};
   const rootScope = new Map<string, Binding>();
   for (const [name, schema] of Object.entries(rootProps)) rootScope.set(name, { id: name, schema });
@@ -1643,8 +1648,10 @@ export const checkAndCompile = (
   // Only run compilation when there are no diagnostics.
   if (diagnostics.length > 0) return { diagnostics };
   const program = compile(nodes, options);
-  // Treat NaN maxOps as exceeding the limit.
-  if (!(program.maxOps <= limits.ops)) {
+  // Treat NaN maxOps as exceeding the limit. Where lists may have no `maxItems`, a template
+  // without a bound is accepted: the engine stops its rendering at the operation limit.
+  const unbounded = disabled.has("schema/max-items") && !Number.isFinite(program.maxOps);
+  if (!unbounded && !(program.maxOps <= limits.ops)) {
     report(
       "limit/ops",
       `max render operations (${program.maxOps}) exceeds the limit of ${limits.ops}; apply \`take\` to lists or reduce nested loops`,

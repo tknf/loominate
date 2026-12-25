@@ -118,7 +118,8 @@ export const letSchema = <C>(
           add(
             {
               schema: merge(body.schema, alternate.schema, child.loc),
-              max: Math.max(length === 0 ? 0 : length * body.max, alternate.max),
+              // A list or a body that is always empty adds nothing (avoid `0 * Infinity`).
+              max: Math.max(length === 0 || body.max === 0 ? 0 : length * body.max, alternate.max),
             },
             child.loc,
           );

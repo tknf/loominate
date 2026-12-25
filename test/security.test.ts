@@ -2,6 +2,7 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   DEFAULT_SECURITY,
   IR_VERSION,
+  RenderLimitError,
   checkTemplate,
   compileTemplate,
   completeTemplate,
@@ -346,6 +347,96 @@ describe("rules a platform turns off", () => {
   });
 });
 
+describe("lists without maxItems", () => {
+  const open: JsonSchema = {
+    type: "object",
+    description: "page",
+    properties: {
+      title: str,
+      rows: { type: "array", description: "rows", items: str },
+      few: { type: "array", description: "few", maxItems: 2, items: str },
+    },
+    required: ["title", "rows", "few"],
+  };
+  const disable = ["schema/max-items"] as const;
+  const programOf = (source: string, limits?: CheckOptions["limits"]) => {
+    const result = compileTemplate(source, { schema: open, disable, limits });
+    if (!result.ok) throw new Error(result.diagnostics.map((d) => d.code).join(","));
+    return result.program;
+  };
+  const rows = (count: number) => ({
+    title: "T",
+    rows: Array.from({ length: count }, (_, i) => `r${i}`),
+    few: ["a"],
+  });
+
+  test("are refused by default and accepted when the rule is off", () => {
+    const codes = (extra: Partial<CheckOptions>) =>
+      checkTemplate("p { =title }", { schema: open, ...extra }).diagnostics.map((d) => d.code);
+    expect(codes({})).toEqual(["schema/max-items"]);
+    expect(codes({ disable })).toEqual([]);
+  });
+
+  test("a maxItems that is not a whole number is still refused", () => {
+    const bad: JsonSchema = {
+      type: "array",
+      description: "bad",
+      maxItems: 1.5,
+      items: str,
+    };
+    const result = checkTemplate("p { }", {
+      schema: { ...open, properties: { ...open.properties, bad } },
+      disable,
+    });
+    expect(result.diagnostics.map((d) => d.code)).toEqual(["schema/max-items"]);
+  });
+
+  test("a template that goes through such a list has no bound and is accepted", () => {
+    const program = programOf("ul { each row in rows { li { =row } } }");
+    expect(program.maxOps).toBe(Number.POSITIVE_INFINITY);
+    expect(render(program, rows(3))).toBe("<ul><li>r0</li><li>r1</li><li>r2</li></ul>");
+  });
+
+  test("the engine still stops its rendering at the operation limit", () => {
+    const program = programOf("ul { each row in rows { li { =row } } }");
+    expect(() => render(program, rows(100_000))).toThrow(RenderLimitError);
+    expect(() => render(program, rows(50), { limit: 100 })).toThrow(RenderLimitError);
+  });
+
+  test("a template that does not use the list keeps its bound", () => {
+    expect(programOf("p { =title } each f in few { b { =f } }").maxOps).toBeLessThan(20);
+  });
+
+  test("take gives the list a bound again", () => {
+    const program = programOf("each row in rows | take(3) { li { =row } }");
+    expect(Number.isFinite(program.maxOps)).toBe(true);
+    expect(render(program, rows(10))).toBe("<li>r0</li><li>r1</li><li>r2</li>");
+  });
+
+  test("a template with a bound over the limit is still refused", () => {
+    const source = "each a in few { each b in few { each c in few { i { =c } } } }";
+    const result = checkTemplate(source, { schema: open, disable, limits: { ops: 10 } });
+    expect(result.diagnostics.map((d) => d.code)).toEqual(["limit/ops"]);
+  });
+
+  test("a list built with let from such a list has no bound either", () => {
+    const source = `let names = array { each row in rows { =row } }
+ul { each name in names { li { =name } } }
+p { =names | size } p { =rows | json }`;
+    const program = programOf(source);
+    expect(program.maxOps).toBe(Number.POSITIVE_INFINITY);
+    expect(render(program, rows(2))).toBe(
+      '<ul><li>r0</li><li>r1</li></ul><p>2</p><p>["r0","r1"]</p>',
+    );
+  });
+
+  test("a program written as JSON renders the same", () => {
+    const program = programOf("ul { each row in rows { li { =row } } }");
+    const stored: unknown = JSON.parse(JSON.stringify(program));
+    expect(render(stored as typeof program, rows(2))).toBe("<ul><li>r0</li><li>r1</li></ul>");
+  });
+});
+
 describe("the rules in a configuration file", () => {
   const views = [{ files: [], schema: "s.json" }];
 
@@ -376,7 +467,7 @@ describe("the rules in a configuration file", () => {
   test("disable lists rules by their code", () => {
     expect(parseConfig({ views, disable: ["a11y/img-alt"] }).disable).toEqual(["a11y/img-alt"]);
     expect(() => parseConfig({ views, disable: ["type/nullable"] })).toThrow(
-      "disable accepts only a11y/img-alt, structure/unknown-element, schema/description",
+      "disable accepts only a11y/img-alt, structure/unknown-element, schema/description, schema/max-items",
     );
   });
 });

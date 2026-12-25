@@ -5,6 +5,7 @@ import {
   type FilterContext,
   type FilterDefinition,
   type FilterRunContext,
+  visitsOf,
 } from "./filters.ts";
 import {
   Escape,
@@ -203,7 +204,7 @@ class Renderer {
       case "f": {
         const input = this.evaluate(e.input);
         const filter = this.filterOf(e.name);
-        this.tick(1 + (filter?.perItem === true && Array.isArray(input) ? input.length : 0));
+        this.tick(1 + (Array.isArray(input) ? visitsOf(filter, input.length, e.args) : 0));
         const result = filter === undefined ? undefined : filter.run(input, e.args, this.context);
         // Reject strings exceeding the output limit even when not emitted (e.g. input to `size`).
         if (typeof result === "string" && !(result.length <= this.maxOutput)) {

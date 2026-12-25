@@ -36,8 +36,16 @@ export const DEFAULT_SECURITY = {
   externalResources: false,
 } satisfies Required<SecurityRules>;
 
-/** Rules a platform can turn off by their diagnostic code. Nothing else depends on them. */
-export type OptionalRule = "a11y/img-alt" | "structure/unknown-element" | "schema/description";
+/**
+ * Rules a platform can turn off by their diagnostic code. Without `schema/max-items`, a list
+ * may have no `maxItems`; a template that goes through such a list has no bound the checker can
+ * compute, so only the operation count of the engine limits its rendering.
+ */
+export type OptionalRule =
+  | "a11y/img-alt"
+  | "structure/unknown-element"
+  | "schema/description"
+  | "schema/max-items";
 
 /** The rules in the form the checker and the compiler ask them. */
 export type Security = {

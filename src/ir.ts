@@ -158,7 +158,10 @@ export type Program = {
   readonly components: readonly ComponentProgram[];
   /** Total number of slots. */
   readonly slots: number;
-  /** Maximum operation count computed from the schema's `maxItems`. */
+  /**
+   * Maximum operation count computed from the schema's `maxItems`. `Infinity` when the template
+   * goes through a list without `maxItems`; JSON writes that as `null`.
+   */
   readonly maxOps: number;
   /**
    * The URL schemes a value of a URL attribute may have, in lowercase, when the platform set

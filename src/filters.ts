@@ -43,6 +43,11 @@ export type FilterDefinition = {
   readonly run: (input: unknown, args: readonly Literal[], context: FilterRunContext) => unknown;
   /** `true` if work scales with list length; adds list length to the operation count. */
   readonly perItem: boolean;
+  /**
+   * The number of items a `perItem` filter goes through for a list of `length` items. Without
+   * it, the filter goes through every item.
+   */
+  readonly visits?: (length: number, args: readonly Literal[]) => number;
 };
 
 /** Definition of a platform-registered filter. Its runtime function must be pure. */
@@ -92,6 +97,7 @@ const listFilter = (
   limit: (maxItems: number, args: readonly Literal[]) => number,
   fn: (list: readonly unknown[], args: readonly Literal[]) => unknown[],
   validate: (input: Described, args: readonly Literal[]) => string | undefined = () => undefined,
+  visits?: (length: number, args: readonly Literal[]) => number,
 ): FilterDefinition => ({
   check: (input, args) => {
     if (input.kind !== "array") return fail("can only be applied to a list");
@@ -109,6 +115,7 @@ const listFilter = (
   },
   run: (input, args) => (Array.isArray(input) ? fn(input, args) : input),
   perItem: true,
+  ...(visits === undefined ? {} : { visits }),
 });
 
 const pad = (value: number, width: number): string => String(value).padStart(width, "0");
@@ -246,6 +253,8 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
     (list, args) => list.slice(0, typeof args[0] === "number" ? args[0] : 0),
     (_, args) =>
       isNonNegativeInteger(args[0]) ? undefined : "argument must be a non-negative integer",
+    // `take` copies only the items it keeps, so a long list costs no more than a short one.
+    (length, args) => Math.min(length, typeof args[0] === "number" ? args[0] : 0),
   ),
   skip: listFilter(
     ["number"],
@@ -367,6 +376,13 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
     perItem: false,
   },
 };
+
+/** The number of items a filter goes through for a list of `length` items. */
+export const visitsOf = (
+  filter: FilterDefinition | undefined,
+  length: number,
+  args: readonly Literal[],
+): number => (filter?.perItem === true ? (filter.visits?.(length, args) ?? length) : 0);
 
 /** Wrap a platform filter definition into the same shape as built-in filters. */
 export const toFilterDefinition = (

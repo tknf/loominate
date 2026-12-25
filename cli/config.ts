@@ -110,6 +110,7 @@ const OPTIONAL_RULES = [
   "a11y/img-alt",
   "structure/unknown-element",
   "schema/description",
+  "schema/max-items",
 ] as const satisfies readonly OptionalRule[];
 
 const isOptionalRule = (value: string): value is OptionalRule =>

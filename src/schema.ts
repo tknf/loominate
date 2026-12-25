@@ -600,7 +600,11 @@ export const mergeSchemas = (a: JsonSchema, b: JsonSchema): JsonSchema | undefin
     return wrap({
       type: "array",
       description: x.schema.description ?? "list",
-      maxItems: Math.max(x.schema.maxItems ?? 0, y.schema.maxItems ?? 0),
+      // A list without `maxItems` has no bound, and neither has the merged list.
+      maxItems: Math.max(
+        x.schema.maxItems ?? Number.POSITIVE_INFINITY,
+        y.schema.maxItems ?? Number.POSITIVE_INFINITY,
+      ),
       ...(items === undefined ? {} : { items }),
     });
   }
@@ -640,24 +644,37 @@ type ValidateTask = {
 
 /**
  * Validate that a schema fits within Loominate's accepted subset.
- * Requires `description` on all schemas, unless `descriptions` is false, and `maxItems` + `items`
- * on all arrays.
+ * Requires `description` on all schemas and `maxItems` + `items` on all arrays, unless
+ * `required` turns one of them off.
  * Traverses iteratively to avoid stack overflow on deeply nested schemas.
  */
-export const validateSchema = (root: JsonSchema, descriptions = true): Diagnostic[] => {
+export const validateSchema = (
+  root: JsonSchema,
+  required: SchemaRequirements = {},
+): Diagnostic[] => {
   const error = schemaStructureError(root);
   if (error !== undefined) return [error];
   const found: Diagnostic[] = [];
-  validateAll(root, found);
-  return descriptions ? found : found.filter((d) => d.code !== "schema/description");
+  validateAll(root, found, required.maxItems !== false);
+  return required.descriptions === false
+    ? found.filter((d) => d.code !== "schema/description")
+    : found;
 };
 
-const validateAll = (root: JsonSchema, diagnostics: Diagnostic[]): void => {
+/** What a schema must state. Both are required unless set to false. */
+export type SchemaRequirements = {
+  /** A `description` on every schema. */
+  readonly descriptions?: boolean;
+  /** A `maxItems` on every array. */
+  readonly maxItems?: boolean;
+};
+
+const validateAll = (root: JsonSchema, diagnostics: Diagnostic[], maxItems: boolean): void => {
   /** Visited schemas. Definitions shared via `$defs` may appear both as `anyOf` members and standalone. */
   const visited = new Map<JsonSchema, "member" | "full">();
   const tasks: ValidateTask[] = [{ schema: root, path: "$", member: false }];
   for (let task = tasks.pop(); task !== undefined; task = tasks.pop()) {
-    const children = validateOne(task, visited, diagnostics);
+    const children = validateOne(task, visited, diagnostics, maxItems);
     // Push in reverse order to validate children in source order.
     for (let i = children.length - 1; i >= 0; i--) {
       const child = children[i];
@@ -671,6 +688,7 @@ const validateOne = (
   { schema, path, member }: ValidateTask,
   visited: Map<JsonSchema, "member" | "full">,
   diagnostics: Diagnostic[],
+  maxItems: boolean,
 ): ValidateTask[] => {
   const seen = visited.get(schema);
   if (seen === "full" || (seen === "member" && member)) return [];
@@ -738,8 +756,9 @@ const validateOne = (
     return children;
   }
   if (described.kind === "array") {
-    if (schema.maxItems === undefined) report("schema/max-items", "array is missing `maxItems`");
-    else if (!Number.isSafeInteger(schema.maxItems) || schema.maxItems < 0) {
+    if (schema.maxItems === undefined) {
+      if (maxItems) report("schema/max-items", "array is missing `maxItems`");
+    } else if (!Number.isSafeInteger(schema.maxItems) || schema.maxItems < 0) {
       report("schema/max-items", "`maxItems` must be a non-negative integer");
     }
     if (schema.items === undefined) report("schema/items", "array is missing `items`");

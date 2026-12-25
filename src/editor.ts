@@ -60,7 +60,8 @@ export const typeLabel = (schema: JsonSchema): string => {
   } else if (kind === "array") {
     const { items, maxItems } = described.schema;
     const item = items === undefined ? "values" : describe(items).kind;
-    label = `list of ${item}${maxItems === undefined ? "" : ` (up to ${maxItems})`}`;
+    const bound = maxItems !== undefined && Number.isFinite(maxItems);
+    label = `list of ${item}${bound ? ` (up to ${maxItems})` : ""}`;
   }
   return described.nullable && kind !== "null" ? `${label} or null` : label;
 };

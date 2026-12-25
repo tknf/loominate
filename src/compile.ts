@@ -1,7 +1,13 @@
 import { shapeOf } from "./json.ts";
 import { resolveSecurity, type SecurityRules } from "./security.ts";
 import type { Attr, Expr, Node } from "./ast.ts";
-import { BUILTIN_FILTERS, filterKey, toFilterDefinition, type PlatformFilter } from "./filters.ts";
+import {
+  BUILTIN_FILTERS,
+  filterKey,
+  toFilterDefinition,
+  visitsOf,
+  type PlatformFilter,
+} from "./filters.ts";
 import { coalesceOperands } from "./expr.ts";
 import { guardsOf, narrowVariants } from "./guards.ts";
 import {
@@ -260,7 +266,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         return {
           e: { k: "f", name: expr.name, input: input.e, args: expr.args },
           schema,
-          cost: input.cost + 1 + (filter?.perItem === true ? maxItemsOf(input.schema) : 0),
+          cost: input.cost + 1 + visitsOf(filter, maxItemsOf(input.schema), expr.args),
         };
       }
       case "path": {
