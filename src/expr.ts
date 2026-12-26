@@ -1,5 +1,5 @@
 import { PARSE_LIMITS } from "./limits.ts";
-import type { Diagnostic, Expr, Fix, Literal, Loc, NamedValue } from "./ast.ts";
+import type { ArgSpan, Diagnostic, Expr, Fix, Literal, Loc, NamedValue } from "./ast.ts";
 import { ARITHMETIC, PLUS } from "./hints.ts";
 import { isEscaped, RAW_QUOTE, readRawString, readString, skipSpace } from "./source.ts";
 
@@ -239,8 +239,8 @@ export const parseExpr = (
       : undefined;
   };
 
-  /** Parse a literal filter argument. */
-  const parseLiteral = (filter: string): Literal => {
+  /** Parse a literal filter argument and its source span. */
+  const parseLiteral = (filter: string): { readonly value: Literal; readonly span: ArgSpan } => {
     const argBegin = skip(pos);
     const expr = parsePrimary();
     if (expr.kind !== "literal") {
@@ -253,7 +253,15 @@ export const parseExpr = (
         pos,
       );
     }
-    return expr.value;
+    return {
+      value: expr.value,
+      span: {
+        start: argBegin,
+        end: pos,
+        loc: expr.loc,
+        ...(expr.raw === true ? { raw: true } : {}),
+      },
+    };
   };
 
   /**
@@ -305,13 +313,16 @@ export const parseExpr = (
     const loc = locate(begin);
     const c = source[pos];
     if (c === '"' && embedded) {
+      const raw = source.startsWith(RAW_QUOTE, begin);
       const string = readString(source, pos, false);
       if (string === undefined) throw new ExprError(begin, "unclosed string");
       if (string.brace) {
         throw new ExprError(begin, "a string inside `{ }` cannot embed another value");
       }
       pos = string.end;
-      return { kind: "literal", value: string.value, loc };
+      return raw
+        ? { kind: "literal", value: string.value, loc, raw: true }
+        : { kind: "literal", value: string.value, loc };
     }
     if (c === '"') {
       const string = parseString(source, pos, false, locate);
@@ -418,6 +429,7 @@ export const parseExpr = (
       const loc = locate(skip(pos));
       pos = word.next;
       const args: Literal[] = [];
+      const argSpans: ArgSpan[] = [];
       const named: NamedValue[] = [];
       if (source[pos] === "(") {
         pos++;
@@ -426,7 +438,9 @@ export const parseExpr = (
           for (;;) {
             const name = peekName();
             if (name === undefined) {
-              args.push(parseLiteral(word.word));
+              const literal = parseLiteral(word.word);
+              args.push(literal.value);
+              argSpans.push(literal.span);
             } else {
               const nameLoc = locate(skip(pos));
               pos = name.next;
@@ -443,10 +457,15 @@ export const parseExpr = (
         parens--;
         pos = close;
       }
-      input =
-        named.length === 0
-          ? { kind: "filter", input, name: word.word, args, loc }
-          : { kind: "filter", input, name: word.word, args, named, loc };
+      input = {
+        kind: "filter",
+        input,
+        name: word.word,
+        args,
+        ...(argSpans.length === 0 ? {} : { argSpans }),
+        ...(named.length === 0 ? {} : { named }),
+        loc,
+      };
     }
   };
 

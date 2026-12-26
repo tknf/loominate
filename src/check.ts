@@ -1,4 +1,4 @@
-import type { Attr, Diagnostic, Expr, Loc, Node, Suggestion } from "./ast.ts";
+import type { ArgSpan, Attr, Diagnostic, Expr, Fix, Loc, Node, Suggestion } from "./ast.ts";
 import { letSchema, type LetHooks } from "./let-schema.ts";
 import { messagePlaceholders, type Messages } from "./message.ts";
 import {
@@ -9,7 +9,13 @@ import {
 } from "./hints.ts";
 import { KNOWN_ELEMENTS, RAW_TEXT_ELEMENTS, isComponentTag } from "./html.ts";
 import { resolveSecurity, type OptionalRule, type SecurityRules } from "./security.ts";
-import { BUILTIN_FILTERS, filterKey, toFilterDefinition, type PlatformFilter } from "./filters.ts";
+import {
+  BUILTIN_FILTERS,
+  checkDateFormat,
+  filterKey,
+  toFilterDefinition,
+  type PlatformFilter,
+} from "./filters.ts";
 import { coalesceOperands } from "./expr.ts";
 import { RAW_QUOTE } from "./source.ts";
 import { guardsOf, narrowVariants } from "./guards.ts";
@@ -258,11 +264,18 @@ export const checkAndCompile = (
   compileProgram = true,
 ): { readonly diagnostics: Diagnostic[]; readonly program?: Program } => {
   const diagnostics: Diagnostic[] = [];
-  const report = (code: string, message: string, loc: Loc, suggestion?: Suggestion): void => {
+  const report = (
+    code: string,
+    message: string,
+    loc: Loc,
+    suggestion?: Suggestion,
+    fix?: Fix,
+  ): void => {
     diagnostics.push({
       code,
       message,
       loc,
+      ...(fix === undefined ? {} : { fix }),
       ...(suggestion === undefined ? {} : { suggestion }),
     });
   };
@@ -506,6 +519,50 @@ export const checkAndCompile = (
   const placedComponents = new Set<string>();
   const typeKey = createTypeKey();
 
+  /** Formats `text` as a template string literal matching the quoting style of `span`. */
+  const formatStringLiteral = (text: string, span: ArgSpan): string | undefined => {
+    if (
+      span.raw === true &&
+      !text.includes(RAW_QUOTE) &&
+      !text.startsWith('"') &&
+      !text.endsWith('"')
+    ) {
+      return `${RAW_QUOTE}${text}${RAW_QUOTE}`;
+    }
+    if (/[\r\n]/.test(text)) return undefined;
+    return `"${text.replace(/[\\"{]/g, (c) => `\\${c}`)}"`;
+  };
+
+  /** Validates the literal format argument of `date(format)`, regardless of schema availability. */
+  const checkDateFilter = (expr: Extract<Expr, { kind: "filter" }>): void => {
+    if (expr.args.length !== 1 || typeof expr.args[0] !== "string") return;
+    const format = expr.args[0];
+    const span = expr.argSpans?.[0];
+    const loc = span?.loc ?? expr.loc;
+    for (const issue of checkDateFormat(format)) {
+      let fix: Fix | undefined;
+      if (issue.replacement !== undefined && span !== undefined) {
+        const text = formatStringLiteral(issue.replacement, span);
+        if (text !== undefined) fix = { start: span.start, end: span.end, text };
+      }
+      let suggestion: Suggestion | undefined;
+      if (issue.suggestion !== undefined && span !== undefined) {
+        const prefix = format.slice(0, issue.suggestion.start);
+        const safePrefix = span.raw === true ? !/[\r\n]/.test(prefix) : !/["\\{\r\n]/.test(prefix);
+        if (safePrefix) {
+          const quoteLen = span.raw === true ? RAW_QUOTE.length : 1;
+          suggestion = suggest(
+            span.loc,
+            quoteLen + issue.suggestion.start,
+            issue.suggestion.length,
+            issue.suggestion.text,
+          );
+        }
+      }
+      report("filter/date-format", issue.message, loc, suggestion, fix);
+    }
+  };
+
   const filterOf = (name: string) => {
     const builtin = ownValue(BUILTIN_FILTERS, name);
     if (builtin !== undefined) return builtin;
@@ -735,6 +792,7 @@ export const checkAndCompile = (
           );
           return undefined;
         }
+        if (expr.name === "date") checkDateFilter(expr);
         // Unknown types come from earlier errors or unplaced component props.
         if (input === undefined || input.kind === "unknown") return undefined;
         if (isUnreached(input, input.key, guards)) return undefined;

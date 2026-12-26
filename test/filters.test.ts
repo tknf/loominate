@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vite-plus/test";
 import {
+  applyFixes,
   checkTemplate,
   compileTemplate,
+  fixTemplate,
   render,
   RenderLimitError,
   type JsonSchema,
@@ -207,5 +209,149 @@ describe("filter checks in templates", () => {
   test("truncate clamps negative counts to 0 in schemaless mode", () => {
     expect(run("truncate", "hello", [-1])).toBe("…");
     expect(run("truncate", "", [0])).toBe("");
+  });
+});
+
+describe("date format validation", () => {
+  const dateSchema: JsonSchema = {
+    type: "object",
+    description: "page",
+    properties: {
+      day: { type: "string", format: "date-time", description: "published date" },
+    },
+    required: ["day"],
+  };
+  const data = { day: "2026-12-01T10:05:00+09:00" };
+  const tokyo = { ...context, timeZoneOffset: 540 };
+
+  test.each([
+    ["YYYY/MM/DD", "2026/12/01"],
+    ["YYYY-MM-DD HH:mm", "2026-12-01 10:05"],
+    ["YYYY年M月D日 HH:mm", "2026年12月1日 10:05"],
+    ["M/D H:mm", "12/1 10:05"],
+    ["YYYY.MM.DD (HH:mm)", "2026.12.01 (10:05)"],
+  ])("valid format %s passes checks and renders as %s", (format, expected) => {
+    const source = `p { =day | date("${format}") }`;
+    expect(checkTemplate(source, { schema: dateSchema }).diagnostics).toEqual([]);
+    expect(checkTemplate(source).diagnostics).toEqual([]);
+    const compiled = compileTemplate(source, { schema: dateSchema });
+    if (!compiled.ok) throw new Error("unexpected diagnostics");
+    expect(render(compiled.program, data, { context: { timeZoneOffset: 540 } })).toBe(
+      `<p>${expected}</p>`,
+    );
+    expect(BUILTIN_FILTERS["date"]?.run(data.day, [format], tokyo)).toBe(expected);
+  });
+
+  test("rejects strftime format with unambiguous fix when every specifier is supported", () => {
+    const source = 'p { =day | date("%Y-%m-%d") }';
+    const diagnostics = checkTemplate(source, { schema: dateSchema }).diagnostics;
+    expect(diagnostics.map((d) => d.code)).toEqual(["filter/date-format"]);
+    expect(diagnostics[0]?.fix).toBeDefined();
+    expect(applyFixes(source, diagnostics)).toBe('p { =day | date("YYYY-MM-DD") }');
+    expect(fixTemplate(source)).toBe('p { =day | date("YYYY-MM-DD") }');
+    expect(checkTemplate(fixTemplate(source), { schema: dateSchema }).diagnostics).toEqual([]);
+  });
+
+  test("converts all supported strftime specifiers including %-m, %-d, %-H, and %M", () => {
+    const source = 'p { =day | date("%Y年%-m月%-d日 %-H:%M (%m/%d %H:%M)") }';
+    const diagnostics = checkTemplate(source, { schema: dateSchema }).diagnostics;
+    expect(diagnostics.map((d) => d.code)).toEqual(["filter/date-format"]);
+    expect(applyFixes(source, diagnostics)).toBe(
+      'p { =day | date("YYYY年M月D日 H:mm (MM/DD HH:mm)") }',
+    );
+  });
+
+  test("rejects strftime formats with unsupported specifiers without attaching a fix", () => {
+    for (const format of ["%Y-%m-%d %H:%M:%S", "%a, %d %b %Y", "100%"]) {
+      const diagnostics = checkTemplate(`p { =day | date("${format}") }`, {
+        schema: dateSchema,
+      }).diagnostics;
+      expect(diagnostics.map((d) => d.code)).toEqual(["filter/date-format"]);
+      expect(diagnostics[0]?.fix).toBeUndefined();
+    }
+    const sec = checkTemplate('p { =day | date("%Y-%m-%d %H:%M:%S") }', {
+      schema: dateSchema,
+    }).diagnostics[0];
+    expect(sec?.message).toContain("%S");
+  });
+
+  test("rejects strftime formats whose rewrite would still be invalid without a fix", () => {
+    for (const format of ["Due: %Y-%m-%d", "%Y%m%d"]) {
+      const diagnostics = checkTemplate(`p { =day | date("${format}") }`, {
+        schema: dateSchema,
+      }).diagnostics;
+      expect(diagnostics.map((d) => d.code)).toEqual(["filter/date-format"]);
+      expect(diagnostics[0]?.fix).toBeUndefined();
+    }
+  });
+
+  test("rejects ASCII words inside the format and tells authors to write text outside date", () => {
+    const diagnostics = checkTemplate('p { =day | date("Due: YYYY/MM/DD") }', {
+      schema: dateSchema,
+    }).diagnostics;
+    expect(diagnostics.map((d) => d.code)).toEqual(["filter/date-format"]);
+    expect(diagnostics[0]?.message).toContain("Due");
+    expect(diagnostics[0]?.message).toContain('p { "Due: " =d | date("YYYY/MM/DD") }');
+    expect(diagnostics[0]?.fix).toBeUndefined();
+    expect(diagnostics[0]?.suggestion).toBeUndefined();
+  });
+
+  test("reports case mistakes with suggestions pointing to the exact token range", () => {
+    const source = 'p { =day | date("yyyy-MM-dd") }';
+    const diagnostics = checkTemplate(source, { schema: dateSchema }).diagnostics;
+    expect(diagnostics.map((d) => d.code)).toEqual(["filter/date-format", "filter/date-format"]);
+    expect(diagnostics[0]?.fix).toBeUndefined();
+    expect(diagnostics[0]?.suggestion).toEqual({
+      loc: { line: 1, column: 18 },
+      length: 4,
+      text: "YYYY",
+    });
+    expect(diagnostics[1]?.suggestion).toEqual({
+      loc: { line: 1, column: 26 },
+      length: 2,
+      text: "DD",
+    });
+    const hhDiag = checkTemplate('p { =day | date("hh:mm") }', { schema: dateSchema }).diagnostics;
+    expect(hhDiag[0]?.suggestion).toEqual({
+      loc: { line: 1, column: 18 },
+      length: 2,
+      text: "HH",
+    });
+  });
+
+  test("rejects unknown multi-letter tokens such as MMMM Do without suggestions or fixes", () => {
+    const diagnostics = checkTemplate('p { =day | date("MMMM Do") }', {
+      schema: dateSchema,
+    }).diagnostics;
+    expect(diagnostics.map((d) => d.code)).toEqual(["filter/date-format", "filter/date-format"]);
+    expect(diagnostics[0]?.message).toContain("MMMM");
+    expect(diagnostics[1]?.message).toContain("Do");
+    expect(diagnostics.every((d) => d.fix === undefined && d.suggestion === undefined)).toBe(true);
+  });
+
+  test("validates date formats without a schema", () => {
+    for (const format of ["%Y-%m-%d", "Due: YYYY/MM/DD", "yyyy-MM-dd", "MMMM Do"]) {
+      const diagnostics = checkTemplate(`p { =day | date("${format}") }`).diagnostics;
+      expect(diagnostics.length).toBeGreaterThan(0);
+      expect(diagnostics.every((d) => d.code === "filter/date-format")).toBe(true);
+    }
+    const strftime = checkTemplate('p { =day | date("%Y-%m-%d") }').diagnostics;
+    expect(applyFixes('p { =day | date("%Y-%m-%d") }', strftime)).toBe(
+      'p { =day | date("YYYY-MM-DD") }',
+    );
+  });
+
+  test("preserves raw string quoting in fixes and adjusts suggestion column for raw strings", () => {
+    const rawStrftime = 'p { =day | date("""%Y/%m/%d""") }';
+    const d1 = checkTemplate(rawStrftime, { schema: dateSchema }).diagnostics;
+    expect(applyFixes(rawStrftime, d1)).toBe('p { =day | date("""YYYY/MM/DD""") }');
+
+    const rawCase = 'p { =day | date("""yyyy-MM-dd""") }';
+    const d2 = checkTemplate(rawCase, { schema: dateSchema }).diagnostics;
+    expect(d2[0]?.suggestion).toEqual({
+      loc: { line: 1, column: 20 },
+      length: 4,
+      text: "YYYY",
+    });
   });
 });

@@ -1,8 +1,16 @@
 import type { BaseForm, Diagnostic } from "./ast.ts";
+import { checkAndCompile } from "./check.ts";
 import { parse } from "./parse.ts";
 
 /** Maximum passes of `fixTemplate`. Each pass fixes at most one issue per expression. */
 const MAX_PASSES = 50;
+
+const BASE_FORMAT: Readonly<Record<BaseForm, string>> = {
+  tree: "html",
+  data: "json",
+  table: "csv",
+  text: "text",
+};
 
 /**
  * Applies diagnostic fixes matching `file` (default `undefined`, the main template) to `source`.
@@ -39,14 +47,21 @@ export const applyFixes = (
 };
 
 /**
- * Applies unambiguous auto-fixes (such as `&&` to `and`) to a template. Re-parses after each pass
- * up to a bounded number of passes so chained fixes in the same expression are all applied.
- * `base` specifies the format base shape (`"tree"`, `"data"`, `"table"`, or `"text"`).
+ * Applies unambiguous auto-fixes (such as `&&` to `and` and convertible strftime `date` formats)
+ * to a template. Re-parses after each pass up to a bounded number of passes so chained fixes in
+ * the same expression are all applied. `base` specifies the format base shape (`"tree"`, `"data"`,
+ * `"table"`, or `"text"`).
  */
 export const fixTemplate = (source: string, base: BaseForm = "tree"): string => {
   let current = source;
   for (let pass = 0; pass < MAX_PASSES; pass++) {
-    const next = applyFixes(current, parse(current, base).diagnostics);
+    const parsed = parse(current, base);
+    const diagnostics =
+      parsed.diagnostics.length > 0
+        ? parsed.diagnostics
+        : checkAndCompile(parsed.nodes, { format: BASE_FORMAT[base] }, undefined, false)
+            .diagnostics;
+    const next = applyFixes(current, diagnostics);
     if (next === current) break;
     current = next;
   }

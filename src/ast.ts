@@ -7,6 +7,15 @@ export type Loc = { readonly line: number; readonly column: number; readonly fil
 /** A value passed to a filter by name, such as `count=cart.count`. */
 export type NamedValue = { readonly name: string; readonly value: Expr; readonly loc: Loc };
 
+/** Source span of a literal filter argument, used to anchor fixes and suggestions. */
+export type ArgSpan = {
+  readonly start: number;
+  readonly end: number;
+  readonly loc: Loc;
+  /** True when the argument was written as a raw string (`"""..."""`). */
+  readonly raw?: true;
+};
+
 export type Expr =
   | { readonly kind: "path"; readonly segments: readonly string[]; readonly loc: Loc }
   | {
@@ -33,6 +42,8 @@ export type Expr =
       readonly input: Expr;
       readonly name: string;
       readonly args: readonly Literal[];
+      /** Source spans matching `args`, omitted when there are no positional arguments. */
+      readonly argSpans?: readonly ArgSpan[];
       readonly named?: readonly NamedValue[];
       readonly loc: Loc;
     }
