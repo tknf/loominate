@@ -1,0 +1,8 @@
+section.featured {
+  p.count { "{items | size} items" }
+  ul {
+    each item in items | where("featured", true) | take(2) {
+      li { =item.name }
+    }
+  }
+}

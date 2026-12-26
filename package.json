@@ -49,12 +49,14 @@
     "check": "vp check",
     "prepublishOnly": "vp run build",
     "bench": "node bench/run.ts",
+    "bench:notation": "node bench/notation/run.ts",
     "playground": "vp pack playground/engine.ts --no-config --format iife --platform browser --minify --out-dir playground/dist && node playground/build.ts",
     "coverage": "vp test --coverage"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^5.1.2",
+    "gpt-tokenizer": "^4.1.2",
     "liquidjs": "^10.31.1",
     "typescript": "^7.0.2",
     "vite-plus": "catalog:",

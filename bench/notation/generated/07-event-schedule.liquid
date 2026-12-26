@@ -1,0 +1,22 @@
+<section class="events">
+  <ul>
+    {%- for event in events %}
+    <li class="event">
+      <h3>{{ event.title }}</h3>
+      <time datetime="{{ event.startsAt }}">{{ event.startsAt | date: "%Y-%m-%d %H:%M" }}</time>
+      <span class="status">
+        {%- if event.seats == 0 -%}
+          Sold out
+        {%- elsif event.seats < 5 -%}
+          Few left
+        {%- else -%}
+          {{ event.seats }} seats left
+        {%- endif -%}
+      </span>
+      {%- if event.venue != nil %}
+      <p class="venue">{{ event.venue }}</p>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ul>
+</section>

@@ -291,7 +291,7 @@ ul.works {
 
 Reasons for choosing this notation:
 
-- Without closing tags, it uses fewer tokens than HTML-like syntax (roughly 80% of the tokens for AI output).
+- Without closing tags, it uses fewer tokens than HTML-like syntax: measured with the `o200k_base` tokenizer (`gpt-tokenizer`) against the equivalent LiquidJS templates and partials in `bench/liquid.ts`, `bench/templates/list.loom` (113 vs. 164 tokens, 68.9%), `bench/templates/detail.loom` (343 vs. 470, 73.0%), and `bench/templates/top.loom` (243 vs. 337, 72.1%) total 699 vs. 971 tokens (72.0%), and across the 8 AI-authored tasks in `bench/notation/` (`vp run bench:notation`, generated with `claude-sonnet-5-6`) Loominate outputs total 613 vs. 885 tokens (69.3%) with 7/8 passing, 1 syntax error detected before registration, and 0 reaching output (vs. 7/8 passing, 0 detected before registration, and 1 reaching output for LiquidJS).
 - Explicit closing braces let the checker detect mismatched nesting. With indentation-based syntax, a single wrong indent silently produces a valid but unintended tree that the checker cannot catch.
 - In HTML-like syntax, AI frequently wraps attribute expressions in quotes and accidentally outputs them as literal strings. This notation avoids that mistake.
 

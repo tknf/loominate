@@ -1,0 +1,10 @@
+<main>
+  <h1>{{ shopName }}</h1>
+  <ul class="products">
+    {%- for product in products %}
+    <li><a href="{{ product.url }}">{{ product.name }}</a><span class="price">{% if product.price != nil %}{{ product.price }}{% else %}Free{% endif %}</span></li>
+    {%- else %}
+    <li class="empty">No products.</li>
+    {%- endfor %}
+  </ul>
+</main>

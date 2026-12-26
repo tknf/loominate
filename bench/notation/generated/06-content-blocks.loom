@@ -1,0 +1,16 @@
+div.blocks {
+  each block in blocks {
+    if block.type == "heading" {
+      h2 { =block.text }
+    } else if block.type == "paragraph" {
+      p { =block.text }
+    } else if block.type == "image" {
+      figure {
+        img(src=block.src alt=block.alt)
+        if block.caption {
+          figcaption { =block.caption }
+        }
+      }
+    }
+  }
+}

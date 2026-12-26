@@ -1,0 +1,13 @@
+main {
+  h1 { =shopName }
+  ul.products {
+    each product in products {
+      li {
+        a(href=product.url) { =product.name }
+        span.price { =product.price ?? "Free" }
+      }
+    } else {
+      li.empty { "No products." }
+    }
+  }
+}

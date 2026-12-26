@@ -1,0 +1,10 @@
+<article class="author">
+  <h1>{{ author.name }}</h1>
+  {%- if author.verified %}
+  <span class="badge">Verified</span>
+  {%- endif %}
+  <div class="bio">{{ author.bio | raw }}</div>
+  {%- if author.website != nil %}
+  <a class="website" href="{{ author.website }}">Website</a>
+  {%- endif %}
+</article>

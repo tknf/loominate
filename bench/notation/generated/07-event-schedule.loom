@@ -1,0 +1,22 @@
+<section class="events" {
+  ul {
+    each event in events {
+      li.event {
+        h3 { =event.title }
+        time(datetime=event.startsAt) { =event.startsAt | date("YYYY-MM-DD HH:mm") }
+        span.status {
+          if event.seats == 0 {
+            "Sold out"
+          } else if event.seats < 5 {
+            "Few left"
+          } else {
+            "{event.seats} seats left"
+          }
+        }
+        if event.venue {
+          p.venue { =event.venue }
+        }
+      }
+    }
+  }
+}
