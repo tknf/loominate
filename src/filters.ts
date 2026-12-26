@@ -196,6 +196,214 @@ const truncateCodePoints = (input: string, n: number): string => {
   return input;
 };
 
+/** Supported tokens in the `date(format)` filter. */
+export const DATE_TOKENS = ["YYYY", "MM", "M", "DD", "D", "HH", "H", "mm"] as const;
+export type DateToken = (typeof DATE_TOKENS)[number];
+
+const DATE_TOKEN_MAP: Readonly<Record<string, DateToken>> = {
+  YYYY: "YYYY",
+  MM: "MM",
+  M: "M",
+  DD: "DD",
+  D: "D",
+  HH: "HH",
+  H: "H",
+  mm: "mm",
+};
+
+const DATE_TOKEN_LIST = DATE_TOKENS.map((t) => `\`${t}\``).join(", ");
+
+const STRFTIME_MAP: Readonly<Record<string, DateToken>> = {
+  "%Y": "YYYY",
+  "%m": "MM",
+  "%-m": "M",
+  "%d": "DD",
+  "%-d": "D",
+  "%H": "HH",
+  "%-H": "H",
+  "%M": "mm",
+};
+
+const isAsciiLetter = (code: number): boolean =>
+  (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+
+/** A slice of a `date` format string produced by `tokenizeDateFormat`. */
+export type DateFormatPart =
+  | {
+      readonly kind: "token";
+      readonly value: DateToken;
+      readonly start: number;
+      readonly end: number;
+    }
+  | {
+      readonly kind: "invalid";
+      readonly value: string;
+      readonly start: number;
+      readonly end: number;
+    }
+  | { readonly kind: "percent"; readonly start: number; readonly end: number }
+  | { readonly kind: "text"; readonly value: string; readonly start: number; readonly end: number };
+
+/**
+ * Splits a `date` format string into contiguous ASCII letter runs, `%` characters, and literal
+ * non-letter text. Shared between the checker and the renderer so both interpret tokens identically.
+ */
+export const tokenizeDateFormat = (format: string): DateFormatPart[] => {
+  const parts: DateFormatPart[] = [];
+  let i = 0;
+  while (i < format.length) {
+    const code = format.charCodeAt(i);
+    if (isAsciiLetter(code)) {
+      const start = i;
+      while (i < format.length && isAsciiLetter(format.charCodeAt(i))) i++;
+      const value = format.slice(start, i);
+      const token = ownValue(DATE_TOKEN_MAP, value);
+      parts.push(
+        token !== undefined
+          ? { kind: "token", value: token, start, end: i }
+          : { kind: "invalid", value, start, end: i },
+      );
+      continue;
+    }
+    if (code === 37) {
+      parts.push({ kind: "percent", start: i, end: i + 1 });
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < format.length) {
+      const c = format.charCodeAt(i);
+      if (isAsciiLetter(c) || c === 37) break;
+      i++;
+    }
+    parts.push({ kind: "text", value: format.slice(start, i), start, end: i });
+  }
+  return parts;
+};
+
+const closestDateToken = (run: string): DateToken | undefined => {
+  switch (run.toLowerCase()) {
+    case "yyyy":
+      return "YYYY";
+    case "dd":
+      return "DD";
+    case "d":
+      return "D";
+    case "hh":
+      return "HH";
+    case "h":
+      return "H";
+    case "m":
+      return "M";
+    case "mm":
+      return run[0] === "M" ? "MM" : "mm";
+    default:
+      return undefined;
+  }
+};
+
+/** A validation problem found in a `date(format)` format string. */
+export type DateFormatIssue = {
+  readonly message: string;
+  /** Unambiguous rewritten format string (for convertible strftime formats). */
+  readonly replacement?: string;
+  /** Closest valid token for a case mistake, with its UTF-16 range inside the format string. */
+  readonly suggestion?: {
+    readonly start: number;
+    readonly length: number;
+    readonly text: DateToken;
+  };
+};
+
+/**
+ * Checks a `date(format)` format string. Every contiguous ASCII letter run must match a supported
+ * token, and `%` is rejected. Convertible strftime formats carry an unambiguous `replacement`,
+ * case mistakes carry a `suggestion`, and literal ASCII text is guided outside the filter.
+ */
+export const checkDateFormat = (format: string): DateFormatIssue[] => {
+  const parts = tokenizeDateFormat(format);
+  if (parts.some((p) => p.kind === "percent")) {
+    let rewritten = "";
+    const unsupported: string[] = [];
+    const seen = new Set<string>();
+    let i = 0;
+    while (i < format.length) {
+      if (format.charCodeAt(i) === 37) {
+        const match = /^%[-_0^#]?[A-Za-z%]/.exec(format.slice(i));
+        if (match !== null) {
+          const spec = match[0];
+          const mapped = ownValue(STRFTIME_MAP, spec);
+          if (mapped !== undefined) {
+            rewritten += mapped;
+          } else if (!seen.has(spec)) {
+            seen.add(spec);
+            unsupported.push(spec);
+          }
+          i += spec.length;
+          continue;
+        }
+        if (!seen.has("%")) {
+          seen.add("%");
+          unsupported.push("%");
+        }
+        i++;
+        continue;
+      }
+      rewritten += format[i] ?? "";
+      i++;
+    }
+    if (unsupported.length === 0) {
+      const validRewrite = tokenizeDateFormat(rewritten).every(
+        (p) => p.kind === "token" || p.kind === "text",
+      );
+      if (validRewrite) {
+        return [
+          {
+            message: `\`date\` does not use strftime syntax; write \`"${rewritten}"\` instead (supported tokens: ${DATE_TOKEN_LIST})`,
+            replacement: rewritten,
+          },
+        ];
+      }
+      return [
+        {
+          message: `\`date\` does not use strftime syntax; supported tokens are ${DATE_TOKEN_LIST}, separated by non-letter characters, and literal text containing ASCII letters must be written outside \`date\` (for example, \`p { "Due: " =d | date("YYYY/MM/DD") }\`)`,
+        },
+      ];
+    }
+    const onlyBarePercent = unsupported.length === 1 && unsupported[0] === "%";
+    if (onlyBarePercent) {
+      return [
+        {
+          message: `\`%\` is not allowed in a \`date\` format; supported tokens are ${DATE_TOKEN_LIST}`,
+        },
+      ];
+    }
+    const listed = unsupported.map((s) => `\`${s}\``).join(", ");
+    return [
+      {
+        message: `\`date\` does not use strftime syntax and has no equivalent for ${listed}; supported tokens are ${DATE_TOKEN_LIST}`,
+      },
+    ];
+  }
+
+  const issues: DateFormatIssue[] = [];
+  for (const part of parts) {
+    if (part.kind !== "invalid") continue;
+    const closest = closestDateToken(part.value);
+    if (closest !== undefined) {
+      issues.push({
+        message: `unknown \`date\` format token \`${part.value}\`; did you mean \`${closest}\`? Supported tokens are ${DATE_TOKEN_LIST}`,
+        suggestion: { start: part.start, length: part.end - part.start, text: closest },
+      });
+    } else {
+      issues.push({
+        message: `unknown \`date\` format token \`${part.value}\`; supported tokens are ${DATE_TOKEN_LIST}. Write literal text containing ASCII letters outside \`date\`, such as \`p { "Due: " =d | date("YYYY/MM/DD") }\``,
+      });
+    }
+  }
+  return issues;
+};
+
 /**
  * Format an ISO 8601 date (`2026-12-01`) or date-time (`2026-12-01T10:00:00+09:00`) using the format string.
  * Date-times are converted to `timeZoneOffset`. Supported tokens: `YYYY`, `MM`, `M`, `DD`, `D`, `HH`, `H`, `mm`.
@@ -230,7 +438,7 @@ const formatDate = (value: string, format: string, timeZoneOffset: number): stri
     minute = local.getUTCMinutes();
   }
   const yearText = year < 0 ? `-${pad(-year, 4)}` : pad(year, 4);
-  const tokens: Readonly<Record<string, string>> = {
+  const tokens: Readonly<Record<DateToken, string>> = {
     YYYY: yearText,
     MM: pad(month, 2),
     M: String(month),
@@ -240,7 +448,11 @@ const formatDate = (value: string, format: string, timeZoneOffset: number): stri
     H: String(hour),
     mm: pad(minute, 2),
   };
-  return format.replace(/YYYY|MM|M|DD|D|HH|H|mm/g, (token) => tokens[token] ?? token);
+  let out = "";
+  for (const part of tokenizeDateFormat(format)) {
+    out += part.kind === "token" ? tokens[part.value] : part.kind === "percent" ? "%" : part.value;
+  }
+  return out;
 };
 
 /** Group the integer part in threes with `,`. */
