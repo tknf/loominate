@@ -13,6 +13,8 @@ export type Expr =
       readonly kind: "literal";
       readonly value: Literal;
       readonly loc: Loc;
+      /** True for a string written as a raw string (`"""text"""`). */
+      readonly raw?: true;
     }
   | { readonly kind: "not"; readonly operand: Expr; readonly loc: Loc }
   | {

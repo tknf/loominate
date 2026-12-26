@@ -11,6 +11,7 @@ import { KNOWN_ELEMENTS, RAW_TEXT_ELEMENTS, isComponentTag } from "./html.ts";
 import { resolveSecurity, type OptionalRule, type SecurityRules } from "./security.ts";
 import { BUILTIN_FILTERS, filterKey, toFilterDefinition, type PlatformFilter } from "./filters.ts";
 import { coalesceOperands } from "./expr.ts";
+import { RAW_QUOTE } from "./source.ts";
 import { guardsOf, narrowVariants } from "./guards.ts";
 import { compile } from "./compile.ts";
 import type { Program } from "./ir.ts";
@@ -609,7 +610,9 @@ export const checkAndCompile = (
         const result = filter.check(input, expr.args);
         if (!result.ok) {
           // Without a schema, `json` writes a value by what it holds when the template renders.
-          if (rootSchema === undefined && expr.name === "json") return undefined;
+          if (rootSchema === undefined && expr.name === "json" && expr.args.length === 0) {
+            return undefined;
+          }
           report("filter/type", `\`${expr.name}\`: ${result.message}`, expr.loc);
           return undefined;
         }
@@ -888,8 +891,13 @@ export const checkAndCompile = (
         "filter/unknown-message",
         `unknown message key \`${key}\`${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
         expr.loc,
-        // A key without escapes is written as it is, one code unit after the opening quote.
-        /["\\{]/.test(key) ? undefined : suggest(expr.input.loc, 1, key.length, hint),
+        // A key is written as it is after the opening quotes: always in a raw string, and
+        // without escapes in any other string.
+        expr.input.raw === true
+          ? suggest(expr.input.loc, RAW_QUOTE.length, key.length, hint)
+          : /["\\{]/.test(key)
+            ? undefined
+            : suggest(expr.input.loc, 1, key.length, hint),
       );
       return;
     }

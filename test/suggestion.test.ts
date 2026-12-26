@@ -51,6 +51,7 @@ describe("the closest name as a suggestion", () => {
     ["p { =title |   upcsae }", "p { =title |   upcase }"],
     ['p { ="helo" | t(name=title) }', 'p { ="hello" | t(name=title) }'],
     ['p { ="hello" | t(nmae=title) }', 'p { ="hello" | t(name=title) }'],
+    ['p { ="""helo""" | t(name=title) }', 'p { ="""hello""" | t(name=title) }'],
     ["dvi { }", "div { }"],
     ["  sectoin.card { }", "  section.card { }"],
     ["component Card() { p { } }\nCrad()", "component Card() { p { } }\nCard()"],

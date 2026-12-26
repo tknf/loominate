@@ -1,4 +1,4 @@
-import type { Diagnostic } from "./ast.ts";
+import type { BaseForm, Diagnostic } from "./ast.ts";
 import { parse } from "./parse.ts";
 
 /** Passes of `fixTemplate`. One pass corrects at most one problem of each expression. */
@@ -34,12 +34,13 @@ export const applyFixes = (source: string, diagnostics: readonly Diagnostic[]): 
 /**
  * Corrects the problems of a template that have one certain correction, such as `&&` for `and`.
  * A correction can uncover the next problem of the same expression, so the template is parsed
- * again after each pass, for a bounded number of passes.
+ * again after each pass, for a bounded number of passes. `base` is the base shape of the format
+ * the template is written for, because the problems of a template depend on it.
  */
-export const fixTemplate = (source: string): string => {
+export const fixTemplate = (source: string, base: BaseForm = "tree"): string => {
   let current = source;
   for (let pass = 0; pass < MAX_PASSES; pass++) {
-    const next = applyFixes(current, parse(current).diagnostics);
+    const next = applyFixes(current, parse(current, base).diagnostics);
     if (next === current) break;
     current = next;
   }

@@ -224,6 +224,27 @@ describe("loominate check --fix", () => {
     );
   });
 
+  test("corrects a template by the format of its view", async () => {
+    const sub = join(dir, "fix-format");
+    await mkdir(sub);
+    await writeFile(join(sub, "schema.json"), JSON.stringify(SCHEMA));
+    await writeFile(join(sub, "feed.loom"), 'object { "a": { "b": =title } }');
+    await writeFile(
+      join(sub, "loominate.config.json"),
+      JSON.stringify({ views: [{ files: ["feed.loom"], schema: "schema.json", format: "json" }] }),
+    );
+    const result = spawnSync(process.execPath, [CLI, "check", "--fix"], {
+      cwd: sub,
+      encoding: "utf8",
+    });
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Fixed 1 file(s)");
+    expect(result.status).toBe(0);
+    expect(await readFile(join(sub, "feed.loom"), "utf8")).toBe(
+      'object { "a": object { "b": =title } }',
+    );
+  });
+
   test("leaves the other problems and exits with 1", async () => {
     await writeFile(join(dir, "half.loom"), "if title && title { =missing }");
     const result = run(["check", "half.loom", "--schema", "schema.json", "--fix"]);

@@ -37,7 +37,13 @@ class ExprError extends Error {
 export type StringParts = readonly (string | Expr)[];
 
 export type StringResult =
-  | { readonly ok: true; readonly parts: StringParts; readonly end: number }
+  | {
+      readonly ok: true;
+      readonly parts: StringParts;
+      readonly end: number;
+      /** True for a raw string. */
+      readonly raw?: true;
+    }
   /** `message` is undefined when the string is not closed. `end` is where parsing can go on. */
   | {
       readonly ok: false;
@@ -84,7 +90,7 @@ export const parseString = (
     const raw = readRawString(source, start, multiline);
     return raw === undefined
       ? { ok: false, message: undefined, offset: start, end: source.length }
-      : { ok: true, parts: [raw.value], end: raw.end };
+      : { ok: true, parts: [raw.value], end: raw.end, raw: true };
   }
   const parts: (string | Expr)[] = [];
   let text = "";
@@ -311,7 +317,8 @@ export const parseExpr = (
       pos = string.end;
       // Each embedded value counts toward the size of the expression.
       for (let i = 1; i < string.parts.length; i++) count();
-      return stringExpr(string.parts, loc);
+      const expr = stringExpr(string.parts, loc);
+      return string.raw === true && expr.kind === "literal" ? { ...expr, raw: true } : expr;
     }
     if (c === "-" || (c !== undefined && /[0-9]/.test(c))) {
       return { kind: "literal", value: parseNumber(), loc };

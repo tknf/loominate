@@ -3,6 +3,7 @@ import { access, readFile, writeFile } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  BUILTIN_FORMATS,
   checkShared,
   checkTemplate,
   compileTemplate,
@@ -11,6 +12,7 @@ import {
   render,
   RenderLimitError,
   validateData,
+  type BaseForm,
   type CheckOptions,
   type Diagnostic,
   type Node,
@@ -127,13 +129,28 @@ const viewOf = async (files: readonly string[], flags: ViewFlags): Promise<Resol
   };
 };
 
-/** Corrects the problems that have one certain correction and returns the number of files changed. */
-const fixFiles = async (files: readonly string[]): Promise<number> => {
+/** The base shape of the format of a view. The command knows the built-in formats only. */
+const baseOfView = (view: ResolvedView): BaseForm => {
+  const name = view.options.format ?? "html";
+  return (Object.hasOwn(BUILTIN_FORMATS, name) ? BUILTIN_FORMATS[name]?.base : undefined) ?? "tree";
+};
+
+/**
+ * Corrects the problems that have one certain correction, in the templates and shared files of
+ * the views, and returns the number of files changed.
+ */
+const fixFiles = async (views: readonly ResolvedView[]): Promise<number> => {
   let changed = 0;
-  // A file may be listed by several views; fix it once.
-  for (const file of new Set(files)) {
+  // A file may be listed by several views; fix it once, for the first view that lists it.
+  const bases = new Map<string, BaseForm>();
+  for (const view of views) {
+    for (const file of [...view.files, ...view.sharedPaths]) {
+      if (!bases.has(file)) bases.set(file, baseOfView(view));
+    }
+  }
+  for (const [file, base] of bases) {
     const source = await readFile(file, "utf8");
-    const fixed = fixTemplate(source);
+    const fixed = fixTemplate(source, base);
     if (fixed === source) continue;
     changed++;
     await writeFile(file, fixed);
@@ -170,7 +187,7 @@ const runCheck = async (args: readonly string[]): Promise<number> => {
       : [await viewOf(positionals, values)];
   let views = await load();
   if (values.fix) {
-    const fixed = await fixFiles(views.flatMap((view) => [...view.files, ...view.sharedPaths]));
+    const fixed = await fixFiles(views);
     process.stderr.write(`Fixed ${fixed} file(s)\n`);
     // The views hold the text of the shared files, so read them again after a fix.
     if (fixed > 0) views = await load();

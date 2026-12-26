@@ -610,7 +610,7 @@ $("example").onchange = (event) => load(Number(event.target.value));
 $("rules").onchange = () => update();
 $("legend").innerHTML = Object.values(KINDS).map(([label, color]) => `<span><i style="background:${color}"></i>${label}</span>`).join("");
 $("messages").textContent = JSON.stringify(MESSAGES, null, 2);
-$("fix").onclick = () => { $("source").value = L.fixTemplate($("source").value); update(); };
+$("fix").onclick = () => { $("source").value = L.fixTemplate($("source").value, L.BUILTIN_FORMATS[example.format].base); update(); };
 $("data").value = JSON.stringify(DATA, null, 2);
 for (const tab of document.querySelectorAll(".tab")) tab.onclick = () => showPane(tab.dataset.pane);
 let timer;

@@ -91,6 +91,12 @@ describe("fixes of diagnostics", () => {
     expect(fixTemplate(source)).toBe(source);
   });
 
+  test("a template is fixed by the base shape of its format", () => {
+    const source = 'object { "a": { "b": =x } }';
+    expect(fixTemplate(source)).toBe(source);
+    expect(fixTemplate(source, "data")).toBe('object { "a": object { "b": =x } }');
+  });
+
   test("fixing a fixed template changes nothing", () => {
     const fixed = fixTemplate("if a && b { } elsif !c { }");
     expect(fixTemplate(fixed)).toBe(fixed);

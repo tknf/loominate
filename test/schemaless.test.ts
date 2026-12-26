@@ -207,6 +207,11 @@ describe("the json filter without a schema", () => {
     ).toBe("<p>null</p><p>null</p><p>null</p><p>[null,null]</p>");
   });
 
+  test("reports a wrong argument", () => {
+    const codes = checkTemplate('p { ="hi" | json(2) }').diagnostics.map((d) => d.code);
+    expect(codes).toEqual(["filter/type"]);
+  });
+
   test("stops at a fixed depth for a value that contains itself", () => {
     const data: Record<string, unknown> = { a: 1 };
     data["self"] = data;
