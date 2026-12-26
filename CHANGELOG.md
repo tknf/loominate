@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Engine and Checker
+
+- Improved `filter/date-format` diagnostics for runs combining known `date` tokens (such as `DDTHH` or `MMDD`) to advise separating tokens with non-letter characters and splitting literal `T` across two `date` filters, instead of showing the unrelated `"Due: "` example.
+
 ## 0.1.2
 
 ### Engine and Checker
