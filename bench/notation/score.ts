@@ -69,6 +69,7 @@ export const createLiquidEngine = (task: NotationTask): Liquid => {
     timezoneOffset: 0,
     ...(Object.keys(partials).length > 0
       ? {
+          relativeReference: false,
           fs: {
             readFileSync: (file: string) => {
               const content = partials[file];

@@ -8,7 +8,14 @@
  *   node bench/notation/generate.ts --count-tokens-only
  */
 import { execFile } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { promisify } from "node:util";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { liquidPartials, liquidTemplates } from "../liquid.ts";
@@ -65,46 +72,63 @@ const callClaude = async (
   readonly usage: TokenUsage;
   readonly durationMs: number;
 }> => {
-  const started = Date.now();
-  const { stdout } = await execFileAsync(
-    "claude",
-    [
-      "-p",
-      userPrompt,
-      "--tools",
-      "",
-      "--setting-sources",
-      "",
-      "--no-session-persistence",
-      "--model",
-      modelAlias,
-      "--system-prompt",
-      systemPrompt,
-      "--output-format",
-      "json",
-    ],
-    { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
-  );
-  const durationMs = Date.now() - started;
-  const parsed: unknown = JSON.parse(stdout);
-  if (!isRecord(parsed)) throw new Error("unexpected claude JSON output");
-  const rawResponse = typeof parsed["result"] === "string" ? parsed["result"] : "";
-  let model = modelAlias;
-  const modelUsage = parsed["modelUsage"];
-  if (isRecord(modelUsage)) {
-    const keys = Object.keys(modelUsage);
-    const matched = keys.find((k) => k.includes(modelAlias)) ?? keys.at(-1);
-    if (matched !== undefined) model = matched;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const started = Date.now();
+    try {
+      const { stdout } = await execFileAsync(
+        "claude",
+        [
+          "-p",
+          userPrompt,
+          "--tools",
+          "",
+          "--setting-sources",
+          "",
+          "--no-session-persistence",
+          "--model",
+          modelAlias,
+          "--system-prompt",
+          systemPrompt,
+          "--output-format",
+          "json",
+        ],
+        { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 180_000 },
+      );
+      const durationMs = Date.now() - started;
+      const parsed: unknown = JSON.parse(stdout);
+      if (!isRecord(parsed)) throw new Error("unexpected claude JSON output");
+      if (parsed["is_error"] === true) {
+        const msg = typeof parsed["result"] === "string" ? parsed["result"] : "claude error";
+        throw new Error(msg);
+      }
+      const rawResponse = typeof parsed["result"] === "string" ? parsed["result"] : "";
+      let model = modelAlias;
+      const modelUsage = parsed["modelUsage"];
+      if (isRecord(modelUsage)) {
+        const keys = Object.keys(modelUsage);
+        const matched = keys.find((k) => k.includes(modelAlias)) ?? keys.at(-1);
+        if (matched !== undefined) model = matched;
+      }
+      const usageObj = isRecord(parsed["usage"]) ? parsed["usage"] : {};
+      const usage: TokenUsage = {
+        inputTokens: numField(usageObj, "input_tokens"),
+        cacheCreationInputTokens: numField(usageObj, "cache_creation_input_tokens"),
+        cacheReadInputTokens: numField(usageObj, "cache_read_input_tokens"),
+        outputTokens: numField(usageObj, "output_tokens"),
+        costUsd: numField(parsed, "total_cost_usd"),
+      };
+      return { rawResponse, template: stripCodeFence(rawResponse), model, usage, durationMs };
+    } catch (error) {
+      lastError = error;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (/5-hour limit|usage credits|rate limit/i.test(msg)) throw error;
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, attempt * 2000));
+      }
+    }
   }
-  const usageObj = isRecord(parsed["usage"]) ? parsed["usage"] : {};
-  const usage: TokenUsage = {
-    inputTokens: numField(usageObj, "input_tokens"),
-    cacheCreationInputTokens: numField(usageObj, "cache_creation_input_tokens"),
-    cacheReadInputTokens: numField(usageObj, "cache_read_input_tokens"),
-    outputTokens: numField(usageObj, "output_tokens"),
-    costUsd: numField(parsed, "total_cost_usd"),
-  };
-  return { rawResponse, template: stripCodeFence(rawResponse), model, usage, durationMs };
+  throw lastError;
 };
 
 /** Counts tokens using Anthropic's `/v1/messages/count_tokens` API when `ANTHROPIC_API_KEY` is set. */
@@ -170,13 +194,22 @@ const writeBenchTokenCounts = async (): Promise<void> => {
         : {}),
     });
   }
+  const sysCounts = systemPromptTokenCounts();
   writeFileSync(
     new URL("bench-tokens.json", RESULTS_DIR),
     `${JSON.stringify(
       {
         anthropicApiUsed: hasKey,
         anthropicModel: hasKey ? model : null,
-        systemPrompts: systemPromptTokenCounts(),
+        systemPrompts: {
+          ...sysCounts,
+          ...(hasKey
+            ? {
+                loominateAnthropic: await countAnthropicTokens(systemPromptFor("loominate"), model),
+                liquidAnthropic: await countAnthropicTokens(systemPromptFor("liquid"), model),
+              }
+            : {}),
+        },
         templates: rows,
       },
       null,
@@ -319,6 +352,82 @@ const parseFlag = (name: string): string | undefined => {
   return idx === -1 ? undefined : process.argv[idx + 1];
 };
 
+/**
+ * Counts exact Anthropic tokens (via `/v1/messages/count_tokens`) for every prompt and generated
+ * template stored in `bench/notation/results/*.jsonl`, deduplicating identical texts and writing
+ * `bench/notation/results/anthropic-tokens.json` so `vp run bench:notation` stays offline.
+ */
+const writeResultAnthropicTokens = async (concurrency: number): Promise<void> => {
+  const model = "claude-sonnet-4-6";
+  const files = readdirSync(RESULTS_DIR)
+    .filter((f) => f.endsWith(".jsonl"))
+    .toSorted();
+  const uniqueTexts = new Set<string>([systemPromptFor("loominate"), systemPromptFor("liquid")]);
+  for (const file of files) {
+    const content = readFileSync(new URL(file, RESULTS_DIR), "utf8");
+    for (const line of content.split("\n")) {
+      if (line.trim() === "") continue;
+      const parsed: unknown = JSON.parse(line);
+      if (!isRecord(parsed) || !Array.isArray(parsed["rounds"])) continue;
+      for (const r of parsed["rounds"]) {
+        if (!isRecord(r)) continue;
+        if (typeof r["prompt"] === "string") uniqueTexts.add(r["prompt"]);
+        if (typeof r["template"] === "string") uniqueTexts.add(r["template"]);
+      }
+    }
+  }
+
+  const outUrl = new URL("anthropic-tokens.json", RESULTS_DIR);
+  const counts: Record<string, number> = {};
+  if (existsSync(outUrl)) {
+    const existing: unknown = JSON.parse(readFileSync(outUrl, "utf8"));
+    if (isRecord(existing) && isRecord(existing["counts"])) {
+      for (const [k, v] of Object.entries(existing["counts"])) {
+        if (typeof v === "number") counts[k] = v;
+      }
+    }
+  }
+  const { createHash } = await import("node:crypto");
+  const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex");
+  const pending = [...uniqueTexts]
+    .map((text) => ({ hash: hashOf(text), text }))
+    .filter((item) => counts[item.hash] === undefined);
+
+  process.stderr.write(
+    `Counting Anthropic tokens for ${pending.length} unique strings (${Object.keys(counts).length} cached)...\n`,
+  );
+  let cursor = 0;
+  let done = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const idx = cursor++;
+      const item = pending[idx];
+      if (item === undefined) return;
+      let lastErr: unknown;
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        try {
+          counts[item.hash] = await countAnthropicTokens(item.text, model);
+          lastErr = undefined;
+          break;
+        } catch (err) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, attempt * 1500));
+        }
+      }
+      if (lastErr !== undefined) throw lastErr;
+      done++;
+      if (done % 50 === 0 || done === pending.length) {
+        process.stderr.write(`Counted ${done}/${pending.length}\n`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, () => worker()));
+  writeFileSync(
+    outUrl,
+    `${JSON.stringify({ model, count: Object.keys(counts).length, counts }, null, 2)}\n`,
+  );
+};
+
 const run = async (): Promise<void> => {
   const modelsArg = parseFlag("--models");
   const models =
@@ -337,8 +446,18 @@ const run = async (): Promise<void> => {
     return;
   }
 
+  if (process.argv.includes("--count-results")) {
+    await writeBenchTokenCounts();
+    await writeResultAnthropicTokens(Math.max(concurrency, 12));
+    console.log("Wrote bench/notation/results/anthropic-tokens.json");
+    return;
+  }
+
   mkdirSync(RESULTS_DIR, { recursive: true });
-  await writeBenchTokenCounts();
+  const benchTokensUrl = new URL("bench-tokens.json", RESULTS_DIR);
+  if (Boolean(process.env["ANTHROPIC_API_KEY"]) || !existsSync(benchTokensUrl)) {
+    await writeBenchTokenCounts();
+  }
 
   for (const modelAlias of models) {
     const outUrl = new URL(`${modelAlias}.jsonl`, RESULTS_DIR);

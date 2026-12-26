@@ -7,10 +7,11 @@
  * Usage:
  *   vp run bench:notation
  */
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { liquidPartials, liquidTemplates } from "../liquid.ts";
-import { systemPromptTokenCounts } from "./prompts.ts";
+import { systemPromptFor, systemPromptTokenCounts } from "./prompts.ts";
 import { evaluateTemplate } from "./score.ts";
 import { formatCI, formatPValue, mcnemarExact, wilsonCI } from "./stats.ts";
 import { NOTATION_TASKS } from "./tasks/index.ts";
@@ -222,10 +223,32 @@ const renderPairedSection = (
   return lines;
 };
 
+type AnthropicCountCache = {
+  readonly model: string;
+  readonly counts: Readonly<Record<string, number>>;
+};
+
+const loadAnthropicCounts = (): AnthropicCountCache | undefined => {
+  const url = new URL("anthropic-tokens.json", RESULTS_DIR);
+  if (!existsSync(url)) return undefined;
+  const parsed: unknown = JSON.parse(readFileSync(url, "utf8"));
+  if (!isRecord(parsed) || typeof parsed["model"] !== "string" || !isRecord(parsed["counts"])) {
+    return undefined;
+  }
+  const counts: Record<string, number> = {};
+  for (const [k, v] of Object.entries(parsed["counts"])) {
+    if (typeof v === "number") counts[k] = v;
+  }
+  return { model: parsed["model"], counts };
+};
+
+const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex");
+
 const run = async (): Promise<void> => {
   const taskMap = new Map(NOTATION_TASKS.map((t) => [t.id, t]));
   const trials = loadTrials();
   const benchTokens = loadBenchTokens();
+  const anthropicCache = loadAnthropicCounts();
   const sysTokens = systemPromptTokenCounts();
 
   const scored: ScoredTrial[] = [];
@@ -307,9 +330,13 @@ const run = async (): Promise<void> => {
     );
   }
 
+  const sysLoomAnthropic = anthropicCache?.counts[hashOf(systemPromptFor("loominate"))];
+  const sysLiqAnthropic = anthropicCache?.counts[hashOf(systemPromptFor("liquid"))];
   md.push(
     "",
-    `System prompt token counts (\`o200k_base\`): Loominate **${sysTokens.loominateO200k}**, LiquidJS **${sysTokens.liquidO200k}**.`,
+    sysLoomAnthropic !== undefined && sysLiqAnthropic !== undefined
+      ? `System prompt token counts: Loominate **${sysTokens.loominateO200k}** (\`o200k_base\`) / **${sysLoomAnthropic}** (Anthropic), LiquidJS **${sysTokens.liquidO200k}** (\`o200k_base\`) / **${sysLiqAnthropic}** (Anthropic).`
+      : `System prompt token counts (\`o200k_base\`): Loominate **${sysTokens.loominateO200k}**, LiquidJS **${sysTokens.liquidO200k}**.`,
     "",
   );
 
@@ -339,38 +366,59 @@ const run = async (): Promise<void> => {
     "",
     "## 4. Token Usage and Cost Across Generation + Repair Rounds",
     "",
-    "| Model | Notation | Trials | Total rounds | Template tokens (`o200k`, final) | Total I/O (`o200k`) | Claude output tokens (all rounds) | Claude total I/O tokens (all rounds) | Cost (USD) |",
-    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    anthropicCache !== undefined
+      ? `Both \`o200k_base\` (\`gpt-tokenizer\`) and Anthropic \`count_tokens\` API (\`${anthropicCache.model}\`) measure pure prompt + generated template tokens (excluding Claude Code CLI harness context). CLI \`Cost (USD)\` reflects raw Claude CLI session accounting including CLI harness cache.`
+      : "Pure prompt + template tokens measured with `o200k_base`; CLI `Cost (USD)` reflects raw Claude CLI session accounting.",
+    "",
+    anthropicCache !== undefined
+      ? "| Model | Notation | Trials | Total rounds | Final templates (`o200k`) | Final templates (Anthropic) | Total I/O (`o200k`) | Total I/O (Anthropic) | CLI cost (USD) |"
+      : "| Model | Notation | Trials | Total rounds | Final templates (`o200k`) | Total I/O (`o200k`) | Claude output tokens | CLI cost (USD) |",
+    anthropicCache !== undefined
+      ? "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+      : "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
   );
+
+  const countA = (text: string): number => anthropicCache?.counts[hashOf(text)] ?? 0;
 
   const addTokenRow = (
     labelModel: string,
     notation: Notation,
     subset: readonly ScoredTrial[],
   ): void => {
+    const sysText = systemPromptFor(notation);
+    const sysA = countA(sysText);
     let totalRounds = 0;
     let finalTplO200k = 0;
+    let finalTplAnthropic = 0;
     let totalIoO200k = 0;
+    let totalIoAnthropic = 0;
     let claudeOut = 0;
-    let claudeIo = 0;
     let costUsd = 0;
     for (const s of subset) {
       totalRounds += s.record.rounds.length;
-      finalTplO200k += s.record.rounds.at(-1)?.o200kOutputTokens ?? 0;
+      const last = s.record.rounds.at(-1);
+      finalTplO200k += last?.o200kOutputTokens ?? 0;
+      if (last !== undefined && anthropicCache !== undefined) {
+        finalTplAnthropic += countA(last.template);
+      }
       for (const r of s.record.rounds) {
         totalIoO200k += r.o200kPromptTokens + r.o200kOutputTokens;
+        if (anthropicCache !== undefined) {
+          totalIoAnthropic += sysA + countA(r.prompt) + countA(r.template);
+        }
         claudeOut += r.usage.outputTokens;
-        claudeIo +=
-          r.usage.inputTokens +
-          r.usage.cacheCreationInputTokens +
-          r.usage.cacheReadInputTokens +
-          r.usage.outputTokens;
         costUsd += r.usage.costUsd;
       }
     }
-    md.push(
-      `| ${labelModel} | ${notation} | ${subset.length} | ${totalRounds} | ${finalTplO200k.toLocaleString("en")} | ${totalIoO200k.toLocaleString("en")} | ${claudeOut.toLocaleString("en")} | ${claudeIo.toLocaleString("en")} | $${costUsd.toFixed(4)} |`,
-    );
+    if (anthropicCache !== undefined) {
+      md.push(
+        `| ${labelModel} | ${notation} | ${subset.length} | ${totalRounds} | ${finalTplO200k.toLocaleString("en")} | ${finalTplAnthropic.toLocaleString("en")} | ${totalIoO200k.toLocaleString("en")} | ${totalIoAnthropic.toLocaleString("en")} | $${costUsd.toFixed(2)} |`,
+      );
+    } else {
+      md.push(
+        `| ${labelModel} | ${notation} | ${subset.length} | ${totalRounds} | ${finalTplO200k.toLocaleString("en")} | ${totalIoO200k.toLocaleString("en")} | ${claudeOut.toLocaleString("en")} | $${costUsd.toFixed(2)} |`,
+      );
+    }
   };
 
   for (const model of models) {
