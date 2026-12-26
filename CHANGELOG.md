@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+### Tooling and CI
+
+- Added GitHub Actions workflows for CI (Node 22 and 24) and OIDC Trusted Publishing (`release.yml`) with provenance.
+- Relaxed wall-clock timing thresholds in tests for shared CI runners.
+
 ## 0.1.0
 
 ### Language

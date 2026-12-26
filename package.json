@@ -1,6 +1,6 @@
 {
   "name": "@tknf/loominate",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A template engine for HTML, JSON, CSV, and text that checks types and rendering cost before a template is registered. Runs on Cloudflare Workers.",
   "keywords": [
     "cloudflare-workers",
