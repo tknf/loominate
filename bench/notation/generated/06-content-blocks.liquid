@@ -1,0 +1,16 @@
+<div class="blocks">
+{%- for block in blocks %}
+  {%- if block.type == "heading" %}
+  <h2>{{ block.text }}</h2>
+  {%- elsif block.type == "paragraph" %}
+  <p>{{ block.text }}</p>
+  {%- elsif block.type == "image" %}
+  <figure>
+    <img src="{{ block.src }}" alt="{{ block.alt }}">
+    {%- if block.caption != nil %}
+    <figcaption>{{ block.caption }}</figcaption>
+    {%- endif %}
+  </figure>
+  {%- endif %}
+{%- endfor %}
+</div>

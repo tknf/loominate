@@ -1,0 +1,17 @@
+section.order {
+  h1 { "Order #{order.id}" }
+  p.customer { =order.customer }
+  ul.items {
+    each item in order.items {
+      li {
+        span.name { =item.name }
+        span.qty { "x{item.quantity}" }
+        span.price { =item.price }
+      }
+    }
+  }
+  if order.note {
+    p.note { =order.note }
+  }
+  p.total { "Total: {order.total}" }
+}

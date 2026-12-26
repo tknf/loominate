@@ -1,0 +1,9 @@
+<section class="featured">
+  <p class="count">{{ items | size }} items</p>
+  <ul>
+    {%- assign featured_items = items | where: "featured", true | slice: 0, 2 %}
+    {%- for item in featured_items %}
+    <li>{{ item.name }}</li>
+    {%- endfor %}
+  </ul>
+</section>

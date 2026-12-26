@@ -1,0 +1,13 @@
+<section class="order">
+  <h1>Order #{{ order.id }}</h1>
+  <p class="customer">{{ order.customer }}</p>
+  <ul class="items">
+    {%- for item in order.items %}
+    <li><span class="name">{{ item.name }}</span><span class="qty">x{{ item.quantity }}</span><span class="price">{{ item.price }}</span></li>
+    {%- endfor %}
+  </ul>
+  {%- if order.note != nil %}
+  <p class="note">{{ order.note }}</p>
+  {%- endif %}
+  <p class="total">Total: {{ order.total }}</p>
+</section>

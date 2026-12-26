@@ -1,0 +1,7 @@
+<nav class="main-nav">
+  <ul>
+    {%- for item in items %}
+    <li data-index="{{ forloop.index }}"{% if item.active %} class="is-active"{% endif %}><a href="{{ item.url }}">{{ item.label }}</a></li>
+    {%- endfor %}
+  </ul>
+</nav>

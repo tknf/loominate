@@ -1,0 +1,10 @@
+<article class="card">
+  {%- if article.cover != nil %}
+  <img src="{{ article.cover.src }}" alt="{{ article.cover.alt }}">
+  {%- endif %}
+  <h2><a href="{{ article.url }}">{{ article.title }}</a></h2>
+  {%- if article.subtitle != nil %}
+  <p class="subtitle">{{ article.subtitle }}</p>
+  {%- endif %}
+  <time>{{ article.publishedAt | date: "%Y/%m/%d" }}</time>
+</article>

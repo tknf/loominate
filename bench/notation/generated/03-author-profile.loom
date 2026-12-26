@@ -1,0 +1,10 @@
+article.author {
+  h1 { =author.name }
+  if author.verified {
+    span.badge { "Verified" }
+  }
+  div.bio { =author.bio }
+  if author.website {
+    a.website(href=author.website) { "Website" }
+  }
+}
