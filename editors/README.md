@@ -1,6 +1,6 @@
 # Editors
 
-`loominate lsp` is a language server that speaks LSP over stdio; any editor with an LSP client can start it for `.loom` files. It gives diagnostics, completion, hover, formatting, and quick fixes, and reads `loominate.config.json`. The `loominate` command must be on `PATH` (for example from `npm install -g @tknf/loominate`), or the editor's command must be the path to the project's `node_modules/.bin/loominate`.
+`loominate lsp` is a language server speaking LSP over stdio; any editor with an LSP client can run it for `.loom` files. It provides diagnostics, completion, hover, formatting, and quick fixes, and reads `loominate.config.json`. Either install `loominate` on `PATH` (for example via `npm install -g @tknf/loominate`) or point the editor at the project's `node_modules/.bin/loominate`.
 
 ## VS Code
 
@@ -8,7 +8,7 @@ See [`vscode/README.md`](./vscode/README.md) for the VS Code extension in `edito
 
 ## Neovim
 
-Requires Neovim 0.11 or later, which has `vim.lsp.config()` and `vim.lsp.enable()`. This configuration was run on Neovim 0.12.
+Requires Neovim 0.11 or later (`vim.lsp.config()` and `vim.lsp.enable()`).
 
 Add this to `init.lua`:
 
@@ -25,7 +25,7 @@ vim.lsp.enable('loominate')
 
 ## Helix
 
-Add this to `languages.toml` in the Helix configuration directory (`~/.config/helix/` on Linux and macOS, `%AppData%\helix\` on Windows) or in a `.helix` folder in the project. This configuration follows the Helix documentation and has not been run in Helix. The repository has a Tree-sitter grammar in `editors/tree-sitter-loom`, but its highlight queries are written for Zed and have not been set up for Helix.
+Add this to `languages.toml` in the Helix configuration directory (`~/.config/helix/` on Linux and macOS, `%AppData%\helix\` on Windows) or in a `.helix` folder in the project. The repository includes a Tree-sitter grammar in `editors/tree-sitter-loom`, though its highlight queries target Zed rather than Helix.
 
 ```toml
 [language-server.loominate]
@@ -46,11 +46,9 @@ language-servers = ["loominate"]
 
 The repository provides a Tree-sitter grammar in `editors/tree-sitter-loom` and a Zed extension in `editors/zed`.
 
-- `editors/tree-sitter-loom` contains `grammar.js`, the generated parser in `src/` (committed because editors compile it from the repository), and tests in `test/corpus`. One grammar covers every output format. After changing `grammar.js`, run `tree-sitter generate` and `tree-sitter test` in that directory with the Tree-sitter CLI. The grammar's tests pass with Tree-sitter CLI 0.27.
-- `editors/zed` gives `.loom` files highlighting, bracket matching, indentation, and an outline of components from the grammar, and starts `loominate lsp` for diagnostics, completion, hover, formatting, and quick fixes.
-- To install, run `zed: install dev extension` in Zed and choose the `editors/zed` directory. Rust installed through rustup is required because Zed compiles the extension; Zed downloads what it needs to compile the grammar and fetches the grammar from the GitHub repository at the commit named in `editors/zed/extension.toml`.
-- The extension uses the project's `node_modules/.bin/loominate` when the project's `package.json` lists `@tknf/loominate` in `dependencies` or `devDependencies`; otherwise it runs `loominate` on `PATH`.
+- `editors/tree-sitter-loom` contains `grammar.js`, the generated parser in `src/` (committed so editors can compile it directly from the repository), and corpus tests in `test/corpus`. One grammar covers all output formats. After editing `grammar.js`, run `tree-sitter generate` and `tree-sitter test` in that directory.
+- `editors/zed` provides syntax highlighting, bracket matching, indentation, and component outlines for `.loom` files, and starts `loominate lsp` for diagnostics, completion, hover, formatting, and quick fixes.
+- To install locally, run `zed: install dev extension` in Zed and select the `editors/zed` directory. Rust installed via `rustup` is required so Zed can compile the extension; Zed fetches the Tree-sitter grammar from GitHub at the commit specified in `editors/zed/extension.toml`.
+- Server command resolution: respects `lsp.loominate.binary` in Zed `settings.json`, otherwise uses `node_modules/.bin/loominate` when `@tknf/loominate` is installed in the worktree's `node_modules`, and otherwise falls back to `loominate` on `PATH` using the worktree's shell environment.
 
-The published package contains `editors/README.md` and `editors/vscode`, not the grammar or the Zed extension; they are used from the repository.
-
-The extension has not been installed or run in Zed. Its Rust code compiles with `cargo check`, and its query files load against the grammar with the Tree-sitter CLI.
+The published npm package includes `editors/README.md` and `editors/vscode`; the Tree-sitter grammar and Zed extension are installed from the repository.

@@ -1,11 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
-- Language: line comments (`//`), raw strings (`"""text"""`) without escapes or embedded values, values embedded in strings (`{expr}`) with `\{` escape (alongside `\"` and `\\`), multi-line layout (attribute lists, parenthesized expressions, component prop lists, and filter argument lists), inline conditional expressions (`if ... then ... else ...`), conditional attributes (`attr if cond`), `null` and boolean attribute handling (including HTML boolean attributes, `hidden`, and repeated `class` merging), quoted attribute values and component props followed by a filter, `let` declarations (expressions, `object { }`, and `array { }`), component content passed in braces and output with `=slot` (element tree formats), literal default values for component props, relative URL string literals treated as URLs (in expressions, `let` values, quoted component props, and prop defaults, with differing formats merging to a string without a format), named message placeholders for `t(name=expr, ...)`, `nth(position)` list filter (1-based literal whole number from 1, returning `null` out of range), `json` filter for serializing values as JSON text (declared fields only when a schema is provided), raw text output inside `script` and `style` (`=value | json` allowed inside `script` with `\u` escapes for `<`, `>`, `&`, U+2028, and U+2029; `structure/raw-text` for other values, `let`, elements, components, closing sequences, or `<!--` in `script`), and `<!DOCTYPE html>` emitted before an `html` element.
-- Engine and checker: `.loom` parser, JSON Schema (Draft 2020-12) type checker, optional `schema` for `checkTemplate`, `compileTemplate`, and `checkShared`, `validateData` for checking JSON data against a schema (`DataProblem`, bounded to 200 levels, 1,000,000 visits, and `limit = 20`), configurable HTML and table rules (`CheckOptions.security`, `DEFAULT_SECURITY`, `SecurityRules` including `formulas`, `security: false`, `Program.schemes` for custom URL schemes, `Program.formulas` for table formats, `IR_VERSION` 4), optional rule disabling (`CheckOptions.disable`, `OptionalRule` including `schema/max-items`), unknown element name checks (`structure/unknown-element`), hints for syntax of other languages (`syntax/foreign`, expressions, and unknown filters), hints and fixes for `list[0]` (`list | nth(1)`), single-quoted strings (`'text'`), and data-form entries starting with `{` (`syntax/entry`), hints for unnamed `{ }` blocks (`syntax/item`), diagnostic `fix` field with `applyFixes` and `fixTemplate` (`Fix`), diagnostic `suggestion` field (`Suggestion`) for closest-name guesses (never auto-applied; unknown filter `loc` points at the filter name), `CheckOptions.messages` for checking `t` keys, placeholders, and plural message forms (`Message`, `PluralMessage`, `Messages`, `context.plural`, `filter/message-form`), shared components (`shared`, `checkShared`), IR version checks (`IR_VERSION`, `IrVersionError`), optional render and check options, editor helpers (`completeTemplate`, `hoverTemplate`, `formatTemplate`, `typeLabel`, `scan`), static complexity bound calculation (including `=slot` expansion and `take(n)` bounds), IR compiler (with filled message expressions), and deterministic renderer with operation-count and output-length limits.
-- Output formats: built-in `html`, `json`, `csv` (with `security.formulas` protection by default), and `text` formats, plus support for platform-registered custom formats built on the four base shapes.
-- CLI: `loominate check` to validate templates and shared files via `loominate.config.json` (`views[].shared`, `messages`, `security`, `disable`, optional `views[].schema`) or explicit flags (optional `--schema`, `--shared`, `--messages`), with `--fix`, human-readable, and `--json` output; `loominate render` to check a template, validate its JSON data file with `validateData` when a schema is provided, and render it; and `loominate fmt` (with `--check`) to format templates and shared files.
-- Language server: `loominate lsp` speaking LSP over stdio to provide diagnostics, completion (filtered by `security`), hover, formatting, and quick fixes (including non-preferred `` Change to `x` `` quick fixes for `suggestion`) for open templates and shared files.
-- Editors: VS Code extension in `editors/vscode` with a TextMate grammar, language configuration, LSP client startup (`loominate lsp`) for `.loom` files in trusted workspaces, and documentation (`editors/vscode/README.md`); Tree-sitter grammar in `editors/tree-sitter-loom`; Zed extension in `editors/zed`; Neovim and Helix configurations in `editors/README.md`.
-- Playground: `playground/` browser playground bundled into a single HTML file (`vp run playground`).
+### Language
+
+- Brace-delimited `.loom` template syntax with `//` line comments, `"..."` strings with `{expr}` interpolation (`\"`, `\\`, `\{` escapes), and verbatim `"""..."""` raw strings.
+- Multi-line layout for attribute lists, component prop lists, filter arguments, and parenthesized expressions.
+- Inline conditionals (`if ... then ... else ...`), conditional attributes (`attr if cond`), null/boolean attribute handling (`hidden` and HTML boolean attributes), repeated `class` merging, and quoted attributes and props followed by filters.
+- `let` bindings (expressions, `object { }`, `array { }`), component slots (`=slot` in element-tree formats), literal default values for component props, and relative URL string literals.
+- Built-in filters: `upcase`, `downcase`, `strip`, `truncate`, `size`, `first`, `last`, `nth`, `take`, `skip`, `reverse`, `where`, `join`, `date`, `number`, `t` (named placeholders and CLDR plural forms), and `json` (declared fields only with a schema; safe `\uXXXX` escaping inside `<script>`).
+- Raw text handling inside `<script>` and `<style>` (with split-tag/loop breakout detection) and automatic `<!DOCTYPE html>` before `<html>`.
+
+### Engine and Checker
+
+- `.loom` parser, JSON Schema (Draft 2020-12) type checker with optional `schema`, and `validateData` (`DataProblem`, bounded depth and visit count).
+- Configurable security rules (`CheckOptions.security`, `DEFAULT_SECURITY`, `SecurityRules` including table `formulas`, `security: false`, `Program.schemes`, `Program.formulas`, `IR_VERSION` 4) and `CheckOptions.disable` (`OptionalRule`).
+- Context-aware HTML escaping, URL scheme and external resource checks (including `srcset` / `imagesrcset` / `ping` / `attributionsrc`), and RCDATA/RAWTEXT/PLAINTEXT and foreign-content mXSS protection (`<textarea>`, `<title>`, `<iframe>`, `<xmp>`, `<noembed>`, `<noframes>`, `<plaintext>`, `<noscript>`, `<svg>`, `<math>`).
+- Unknown HTML element checks (`structure/unknown-element`), foreign-language syntax hints, unambiguous auto-fixes (`fix`, `applyFixes`, `fixTemplate`), and closest-name guesses (`suggestion`).
+- Shared components (`shared`, `checkShared`), static complexity bounds (including `=slot` expansion and `take(n)`), IR compiler, and deterministic renderer with operation-count (including string-length work) and output-length limits.
+- Editor helpers: `completeTemplate`, `hoverTemplate`, `formatTemplate`, `typeLabel`, and `scan`.
+
+### Output Formats
+
+- Built-in `html`, `json`, `csv` (with default formula-injection protection), and `text` formats, plus platform-registered custom formats built on the four base shapes.
+
+### CLI and Language Server
+
+- `loominate check` (with `--fix` and `--json`), `loominate render` (validates data with `validateData`), and `loominate fmt` (with `--check`), configured via `loominate.config.json` (with directory-confined paths) or explicit flags.
+- `loominate lsp` over stdio providing diagnostics, completion, hover, formatting, and quick fixes.
+
+### Editors and Playground
+
+- VS Code extension (`editors/vscode`), Tree-sitter grammar (`editors/tree-sitter-loom`), Zed extension (`editors/zed`), and Neovim/Helix setup (`editors/README.md`).
+- Standalone single-file browser playground (`vp run playground`).
