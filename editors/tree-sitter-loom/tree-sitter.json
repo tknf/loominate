@@ -1,0 +1,21 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "loom",
+      "camelcase": "Loom",
+      "scope": "source.loom",
+      "path": ".",
+      "file-types": ["loom"],
+      "highlights": "../zed/languages/loom/highlights.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Loominate templates",
+    "links": {
+      "repository": "https://github.com/tknf/loominate"
+    }
+  }
+}

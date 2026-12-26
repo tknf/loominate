@@ -1,0 +1,534 @@
+================================================================================
+An element with classes, attributes, and content
+================================================================================
+
+a.card.is-new(href=work.url title="Open" hidden if not work.open) { =work.title }
+
+--------------------------------------------------------------------------------
+
+(template
+  (element
+    (tag_name
+      (identifier))
+    (class_name)
+    (class_name)
+    (attributes
+      (attribute
+        (attribute_name
+          (identifier))
+        (path
+          (identifier)
+          (property)))
+      (attribute
+        (attribute_name
+          (identifier))
+        (string
+          (string_content)))
+      (attribute
+        (attribute_name
+          (identifier))
+        (not
+          (path
+            (identifier)
+            (property)))))
+    (block
+      (output
+        (path
+          (identifier)
+          (property))))))
+
+================================================================================
+A class without an element name and a custom element
+================================================================================
+
+.summary { "text" }
+work-counter(data-count=works | size)
+
+--------------------------------------------------------------------------------
+
+(template
+  (element
+    (class_name)
+    (block
+      (string
+        (string_content))))
+  (element
+    (tag_name)
+    (attributes
+      (attribute
+        (attribute_name)
+        (filter
+          (path
+            (identifier))
+          (filter_name))))))
+
+================================================================================
+A string with escapes and embedded values
+================================================================================
+
+p { "Total: {count} of {title | upcase} \{ \" \\ // not a comment" }
+
+--------------------------------------------------------------------------------
+
+(template
+  (element
+    (tag_name
+      (identifier))
+    (block
+      (string
+        (string_content)
+        (embedded_value
+          (path
+            (identifier)))
+        (string_content)
+        (embedded_value
+          (filter
+            (path
+              (identifier))
+            (filter_name)))
+        (string_content)
+        (escape_sequence)
+        (string_content)
+        (escape_sequence)
+        (string_content)
+        (escape_sequence)
+        (string_content)))))
+
+================================================================================
+A raw string
+================================================================================
+
+style {
+  """
+  body { margin: 0 } // text
+  """
+}
+
+--------------------------------------------------------------------------------
+
+(template
+  (element
+    (tag_name
+      (identifier))
+    (block
+      (raw_string))))
+
+================================================================================
+A comment
+================================================================================
+
+// heading
+h1 { =title } // the title
+
+--------------------------------------------------------------------------------
+
+(template
+  (comment)
+  (element
+    (tag_name
+      (identifier))
+    (block
+      (output
+        (path
+          (identifier)))))
+  (comment))
+
+================================================================================
+Conditions
+================================================================================
+
+if work.cover and not work.hidden {
+  img(src=work.cover.src alt=work.cover.alt)
+} else if work.price == null or work.stock <= 0 {
+  "none"
+} else {
+  =work.price ?? "free" | t
+}
+
+--------------------------------------------------------------------------------
+
+(template
+  (if
+    (binary
+      (path
+        (identifier)
+        (property))
+      (not
+        (path
+          (identifier)
+          (property))))
+    (block
+      (element
+        (tag_name
+          (identifier))
+        (attributes
+          (attribute
+            (attribute_name
+              (identifier))
+            (path
+              (identifier)
+              (property)
+              (property)))
+          (attribute
+            (attribute_name
+              (identifier))
+            (path
+              (identifier)
+              (property)
+              (property))))))
+    (else
+      (if
+        (binary
+          (binary
+            (path
+              (identifier)
+              (property))
+            (null))
+          (binary
+            (path
+              (identifier)
+              (property))
+            (number)))
+        (block
+          (string
+            (string_content)))
+        (else
+          (block
+            (output
+              (binary
+                (path
+                  (identifier)
+                  (property))
+                (filter
+                  (string
+                    (string_content))
+                  (filter_name))))))))))
+
+================================================================================
+An inline condition
+================================================================================
+
+p(class=(if stock == 0 then "is-sold-out" else if stock < 5 then "is-few" else "is-available")) {
+  =if open then "Open"
+}
+
+--------------------------------------------------------------------------------
+
+(template
+  (element
+    (tag_name
+      (identifier))
+    (attributes
+      (attribute
+        (attribute_name
+          (identifier))
+        (parenthesized
+          (conditional
+            (binary
+              (path
+                (identifier))
+              (number))
+            (string
+              (string_content))
+            (conditional
+              (binary
+                (path
+                  (identifier))
+                (number))
+              (string
+                (string_content))
+              (string
+                (string_content)))))))
+    (block
+      (output
+        (conditional
+          (path
+            (identifier))
+          (string
+            (string_content)))))))
+
+================================================================================
+Repetition over a list and over a range
+================================================================================
+
+each work in works | take(3) {
+  li { =loop.index }
+} else {
+  li { "none" }
+}
+each n in 1..5 { =n }
+
+--------------------------------------------------------------------------------
+
+(template
+  (each
+    (identifier)
+    (filter
+      (path
+        (identifier))
+      (filter_name)
+      (arguments
+        (number)))
+    (block
+      (element
+        (tag_name
+          (identifier))
+        (block
+          (output
+            (path
+              (identifier)
+              (property))))))
+    (else
+      (block
+        (element
+          (tag_name
+            (identifier))
+          (block
+            (string
+              (string_content)))))))
+  (each
+    (identifier)
+    (range
+      (number)
+      (number))
+    (block
+      (output
+        (path
+          (identifier))))))
+
+================================================================================
+A component, its placement, and its content
+================================================================================
+
+component Card(title, tone = "plain", count = 0, note = null) depth 3 {
+  section(class=tone) { =slot }
+}
+Card(title=work.title) { p { =work.summary } }
+Panel { "text" }
+
+--------------------------------------------------------------------------------
+
+(template
+  (component_definition
+    (component_name)
+    (parameters
+      (parameter
+        (identifier))
+      (parameter
+        (identifier)
+        (string
+          (string_content)))
+      (parameter
+        (identifier)
+        (number))
+      (parameter
+        (identifier)
+        (null)))
+    (number)
+    (block
+      (element
+        (tag_name
+          (identifier))
+        (attributes
+          (attribute
+            (attribute_name
+              (identifier))
+            (path
+              (identifier))))
+        (block
+          (output
+            (path
+              (identifier)))))))
+  (element
+    (tag_name
+      (identifier))
+    (attributes
+      (attribute
+        (attribute_name
+          (identifier))
+        (path
+          (identifier)
+          (property))))
+    (block
+      (element
+        (tag_name
+          (identifier))
+        (block
+          (output
+            (path
+              (identifier)
+              (property)))))))
+  (element
+    (tag_name
+      (identifier))
+    (block
+      (string
+        (string_content)))))
+
+================================================================================
+Named values of a message
+================================================================================
+
+h1 { ="list.heading" | t(site=site.name, count=works | size) }
+
+--------------------------------------------------------------------------------
+
+(template
+  (element
+    (tag_name
+      (identifier))
+    (block
+      (output
+        (filter
+          (string
+            (string_content))
+          (filter_name)
+          (arguments
+            (named_argument
+              (identifier)
+              (path
+                (identifier)
+                (property)))
+            (named_argument
+              (identifier)
+              (filter
+                (path
+                  (identifier))
+                (filter_name)))))))))
+
+================================================================================
+A let value
+================================================================================
+
+let label = "{title} ({count})"
+let links = array { each w in works { object { "title": =w.title "url": =w.url } } }
+
+--------------------------------------------------------------------------------
+
+(template
+  (let
+    (identifier)
+    (string
+      (embedded_value
+        (path
+          (identifier)))
+      (string_content)
+      (embedded_value
+        (path
+          (identifier)))
+      (string_content)))
+  (let
+    (identifier)
+    (structure
+      (block
+        (each
+          (identifier)
+          (path
+            (identifier))
+          (block
+            (structure
+              (block
+                (pair
+                  (string
+                    (string_content))
+                  (output
+                    (path
+                      (identifier)
+                      (property))))
+                (pair
+                  (string
+                    (string_content))
+                  (output
+                    (path
+                      (identifier)
+                      (property))))))))))))
+
+================================================================================
+The data form
+================================================================================
+
+object {
+  "site": =site.name
+  "label": "{title}"
+  "works": array {
+    each work in works { object { "id": =work.id } }
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(template
+  (structure
+    (block
+      (pair
+        (string
+          (string_content))
+        (output
+          (path
+            (identifier)
+            (property))))
+      (pair
+        (string
+          (string_content))
+        (string
+          (embedded_value
+            (path
+              (identifier)))))
+      (pair
+        (string
+          (string_content))
+        (structure
+          (block
+            (each
+              (identifier)
+              (path
+                (identifier))
+              (block
+                (structure
+                  (block
+                    (pair
+                      (string
+                        (string_content))
+                      (output
+                        (path
+                          (identifier)
+                          (property))))))))))))))
+
+================================================================================
+The table form and the text form
+================================================================================
+
+row { "id" =work.id =work.tags | join(" ") }
+line { "Hello " =name }
+
+--------------------------------------------------------------------------------
+
+(template
+  (element
+    (tag_name
+      (identifier))
+    (block
+      (string
+        (string_content))
+      (output
+        (path
+          (identifier)
+          (property)))
+      (output
+        (filter
+          (path
+            (identifier)
+            (property))
+          (filter_name)
+          (arguments
+            (string
+              (string_content)))))))
+  (element
+    (tag_name
+      (identifier))
+    (block
+      (string
+        (string_content))
+      (output
+        (path
+          (identifier))))))

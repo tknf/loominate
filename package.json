@@ -28,7 +28,8 @@
   "files": [
     "dist",
     "docs",
-    "editors",
+    "editors/README.md",
+    "editors/vscode",
     "CHANGELOG.md",
     "SECURITY.md"
   ],
