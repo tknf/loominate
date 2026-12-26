@@ -9,7 +9,7 @@ repository = "https://github.com/tknf/loominate"
 # The grammar is in this repository. `rev` is a commit that has the generated parser.
 [grammars.loom]
 repository = "https://github.com/tknf/loominate"
-rev = "eff8e3004ce4e9cb776956f080171b0e0fc848b0"
+rev = "6633239e5895af405a743e88479858fc5383d7ff"
 path = "editors/tree-sitter-loom"
 
 [language_servers.loominate]
