@@ -4,7 +4,7 @@
 
 ### Engine and Checker
 
-- Validated `date(format)` format strings (`filter/date-format`) with or without a schema using a tokenizer shared with the renderer: every contiguous ASCII letter run must match `YYYY`, `MM`, `M`, `DD`, `D`, `HH`, `H`, or `mm`, and `%` is rejected. Convertible `strftime` formats attach an unambiguous `fix`, case mistakes attach a `suggestion`, and literal ASCII text is guided outside the filter.
+- Validated `date(format)` format strings (`filter/date-format`) with or without a schema using a tokenizer shared with the renderer: every contiguous ASCII letter run must match `YYYY`, `MM`, `M`, `DD`, `D`, `HH`, `H`, or `mm`, and `%` is rejected. Fully convertible `strftime` formats attach an unambiguous `fix`, case mistakes attach a `suggestion`, and unknown letter runs direct authors to write literal ASCII text outside the filter.
 
 ### CLI
 
