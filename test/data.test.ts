@@ -236,4 +236,30 @@ describe("limits of the check", () => {
     const broken: unknown = { type: 3 };
     expect(validateData(broken as JsonSchema, { a: 1 })).toEqual([]);
   });
+
+  test("distinguishes date vs date-time, rejects invalid calendar dates, and clamps negative limits", () => {
+    expect(problemsOf({ day: "2026-12-01T10:00:00Z" })).toEqual([
+      "$.day must be a date like 2026-12-01",
+    ]);
+    expect(problemsOf({ at: "2026-12-01" })).toEqual([
+      "$.at must be a date-time like 2026-12-01T10:00:00Z",
+    ]);
+    expect(problemsOf({ day: "2026-02-30" })).toEqual(["$.day must be a date like 2026-12-01"]);
+    expect(problemsOf({ at: "2026-12-01T25:00:00Z" })).toEqual([
+      "$.at must be a date-time like 2026-12-01T10:00:00Z",
+    ]);
+    expect(problemsOf({ title: 3 }, -5)).toEqual([]);
+    expect(problemsOf({ title: 3 }, 0)).toEqual([]);
+  });
+
+  test("caps additionalProperties: false errors at limit", () => {
+    const strict: JsonSchema = {
+      type: "object",
+      description: "strict",
+      properties: {},
+      additionalProperties: false,
+    };
+    const many = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`k${i}`, i]));
+    expect(validateData(strict, many, 5)).toHaveLength(5);
+  });
 });

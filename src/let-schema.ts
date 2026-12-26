@@ -1,4 +1,5 @@
 import type { Expr, Loc, Node } from "./ast.ts";
+import { addBound, mulBound } from "./limits.ts";
 import {
   describe,
   mergeSchemas,
@@ -21,6 +22,8 @@ export type LetHooks<C> = {
   readonly list: (expr: Expr, context: C) => JsonSchema | undefined;
   /** Checks the condition of `if` and returns the context of its first branch. */
   readonly test: (expr: Expr, context: C) => C;
+  /** Returns true when an `if` condition can never hold (e.g., always-null prop default). */
+  readonly neverHolds?: (expr: Expr, context: C) => boolean;
   /** Returns the context of the body of `each`, where `name` holds an item. */
   readonly item: (context: C, name: string, schema: JsonSchema | undefined) => C;
   /** Handles a `let` inside the value and returns the context of the nodes after it. */
@@ -84,7 +87,7 @@ export const letSchema = <C>(
     let max = 0;
     const add = (next: Items, loc: Loc): void => {
       schema = merge(schema, next.schema, loc);
-      max += next.max;
+      max = addBound(max, next.max);
     };
     for (const child of list) {
       switch (child.kind) {
@@ -98,8 +101,14 @@ export const letSchema = <C>(
           add({ schema: structSchema(child, current), max: 1 }, child.loc);
           break;
         case "if": {
-          const consequent = items(child.consequent, hooks.test(child.test, current));
+          const consequentCtx = hooks.test(child.test, current);
+          const dead = hooks.neverHolds?.(child.test, current) === true;
           const alternate = items(child.alternate, current);
+          if (dead) {
+            add(alternate, child.loc);
+            break;
+          }
+          const consequent = items(child.consequent, consequentCtx);
           add(
             {
               schema: merge(consequent.schema, alternate.schema, child.loc),
@@ -118,8 +127,7 @@ export const letSchema = <C>(
           add(
             {
               schema: merge(body.schema, alternate.schema, child.loc),
-              // A list or a body that is always empty adds nothing (avoid `0 * Infinity`).
-              max: Math.max(length === 0 || body.max === 0 ? 0 : length * body.max, alternate.max),
+              max: Math.max(mulBound(length, body.max), alternate.max),
             },
             child.loc,
           );
@@ -165,10 +173,25 @@ export const letSchema = <C>(
           break;
         }
         case "if": {
-          const consequent = new Map<string, JsonSchema>();
+          const consequentCtx = hooks.test(child.test, current);
+          const dead = hooks.neverHolds?.(child.test, current) === true;
           const alternate = new Map<string, JsonSchema>();
-          members(child.consequent, hooks.test(child.test, current), consequent);
           members(child.alternate, current, alternate);
+          if (dead) {
+            for (const [key, schema] of alternate) {
+              if (seen.has(key)) {
+                hooks.report(
+                  "structure/duplicate-key",
+                  `the key "${key}" is duplicated`,
+                  child.loc,
+                );
+              }
+              seen.set(key, schema);
+            }
+            break;
+          }
+          const consequent = new Map<string, JsonSchema>();
+          members(child.consequent, consequentCtx, consequent);
           for (const key of new Set([...consequent.keys(), ...alternate.keys()])) {
             if (seen.has(key)) {
               hooks.report("structure/duplicate-key", `the key "${key}" is duplicated`, child.loc);

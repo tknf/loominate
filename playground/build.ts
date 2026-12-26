@@ -1,5 +1,5 @@
 /**
- * Writes the playground as one HTML file: the page with the engine and the examples in it.
+ * Bundles the playground into a single standalone HTML file containing the engine and examples.
  *
  * Usage:
  *   vp run playground     bundle the engine and write playground/dist/index.html
@@ -10,11 +10,11 @@ type Example = {
   readonly name: string;
   readonly file: string;
   readonly format: string;
-  /** `"off"` checks the example with the rules of the HTML format turned off. */
+  /** `"off"` checks the example with security rules disabled. */
   readonly rules?: string;
-  /** `false` checks the example without the data definition. */
+  /** `false` checks the example without a schema. */
   readonly schema?: boolean;
-  /** True for an example that shows the problems the checker reports. */
+  /** True for an example that demonstrates checker diagnostics. */
   readonly problems?: boolean;
 };
 
@@ -30,8 +30,13 @@ const readJson = (name: string): unknown => JSON.parse(read(name));
 const examples = readJson("examples/examples.json");
 if (!isExamples(examples)) throw new Error("examples/examples.json must list the examples");
 
-/** JSON for a `script` element: the text can then not end the element. */
-const inline = (value: unknown): string => JSON.stringify(value).replaceAll("<", "\\u003c");
+/** Serializes JSON safely for embedding inside a `<script>` element. */
+const inline = (value: unknown): string =>
+  JSON.stringify(value)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
 
 const content = inline({
   SCHEMA: readJson("examples/schema.json"),
@@ -42,8 +47,11 @@ const content = inline({
     source: read(`examples/${example.file}`),
   })),
 });
-const engine = read("dist/engine.iife.js").replaceAll("</script", "<\\/script");
-// A function as the replacement keeps `$` in the inserted text as it is.
+// Neutralize both `</script` (case-insensitive) and `<!--` (HTML script-data-escaped state).
+const engine = read("dist/engine.iife.js")
+  .replace(/<\/script/gi, "<\\/script")
+  .replace(/<!--/g, "<\\!--");
+// Using a replacement function preserves `$` sequences in the inserted content.
 const page = read("page.html")
   .replace("/*THEME*/", () => read("theme.css"))
   .replace("/*ENGINE*/", () => engine)

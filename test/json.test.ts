@@ -183,7 +183,7 @@ describe("JSON in a script element", () => {
 describe("types json does not write", () => {
   test("an object of several kinds", () => {
     expect(codesOf("p { =sections | json }")).toEqual(["filter/type"]);
-    expect(diagnosticsOf("p { =sections | json }")[0]?.message).toContain("several kinds");
+    expect(diagnosticsOf("p { =sections | json }")[0]?.message).toContain("union of object types");
   });
 
   test("a value that contains values of its own type", () => {

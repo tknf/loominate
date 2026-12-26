@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Loominate playground</title>
+    <title>Loominate Playground</title>
     <style>
       * {
         box-sizing: border-box;
@@ -255,7 +255,7 @@
     <div class="bar">
       <label for="example">Example</label>
       <select id="example"></select>
-      <label for="rules">HTML rules</label>
+      <label for="rules">Security rules</label>
       <select id="rules">
         <option value="default">Default (untrusted authors)</option>
         <option value="off">Off (trusted templates)</option>
@@ -308,7 +308,7 @@ const L = Loominate;
 const $ = (id) => document.getElementById(id);
 const { SCHEMA, DATA, MESSAGES, EXAMPLES } = /*CONTENT*/;
 const PAGE_CSS = "body{font:14px/1.5 system-ui,sans-serif;margin:14px;color:#1f2328;background:#fff}h1{font-size:18px;margin:0 0 10px}ul.works{list-style:none;margin:0;padding:0;display:grid;gap:8px}.card{border:1px solid #d0d7de;border-radius:8px;padding:10px 12px}.card h2{font-size:15px;margin:0}.card a{color:#0969da;text-decoration:none}.card img{float:right;width:44px;height:58px;background:#eaeef2;border-radius:4px;font-size:9px;color:#57606a;overflow:hidden}.price{margin:2px 0;font-weight:600}.price.is-free{color:#1a7f37}.summary{color:#57606a}.tags{margin:6px 0 0;padding:0;list-style:none;display:flex;gap:4px}.tags li{font-size:11px;background:#eaeef2;border-radius:999px;padding:1px 8px}.buy{margin-top:8px;font:inherit;padding:3px 10px;border-radius:6px;border:1px solid #d0d7de;background:#f6f8fa}.empty{color:#57606a}";
-/** The preview has no image files, so it shows this picture in place of the covers. */
+/** Placeholder SVG data URI used for cover images in the preview. */
 const COVER = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 58"><rect width="44" height="58" fill="#d0d7de"/><path d="M0 44l12-14 10 10 8-7 14 15v10H0z" fill="#8c959f"/><circle cx="31" cy="16" r="5" fill="#f6f8fa"/></svg>')}`;
 const KINDS = {
   element: ["Element", "var(--foreground)"],
@@ -320,9 +320,9 @@ const KINDS = {
 const PLATFORM = { PurchaseForm: (props) => `<button class="buy" type="button">Buy ${String(props.work).replace(/[<>&"]/g, "")}</button>` };
 
 let example = EXAMPLES[0];
-/** The data definition of the example, or `undefined` for an example without one. */
+/** Schema for the current example, or `undefined` when schemaless. */
 const schemaOf = () => (example.schema === false ? undefined : SCHEMA);
-/** A definition read from sample data, for the diagram of an example without one. */
+/** Infers a schema from sample data for the diagram when no schema is provided. */
 const shapeOfData = (value) =>
   Array.isArray(value)
     ? { type: "array", description: "", items: shapeOfData(value[0] ?? null) }
@@ -330,7 +330,6 @@ const shapeOfData = (value) =>
       ? { type: "object", description: "", properties: Object.fromEntries(Object.entries(value).map(([key, child]) => [key, shapeOfData(child)])) }
       : { type: value === null ? "null" : typeof value, description: "" };
 let data = DATA;
-let pane = "preview";
 let fit = true;
 const view = { k: 1, x: 0, y: 0 };
 
@@ -512,6 +511,7 @@ const draw = (fields, rows) => {
 
 const applyView = () => {
   const width = $("canvas").clientWidth;
+  if (width <= 0) return;
   if (fit) Object.assign(view, { k: width / WIDTH, x: 0, y: 0 });
   $("canvas").style.height = `${Math.round(Math.min(900, Math.max(160, contentHeight * (fit ? view.k : 1) + 8)))}px`;
   $("view").setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.k})`);
@@ -519,8 +519,12 @@ const applyView = () => {
 
 const offsetOf = (source, loc) => {
   let offset = 0;
-  for (let line = 1; line < loc.line; line++) offset = source.indexOf("\n", offset) + 1;
-  return offset + loc.column - 1;
+  for (let line = 1; line < loc.line; line++) {
+    const next = source.indexOf("\n", offset);
+    if (next === -1) return source.length;
+    offset = next + 1;
+  }
+  return Math.min(source.length, offset + Math.max(0, loc.column - 1));
 };
 const reveal = (loc) => {
   const area = $("source");
@@ -553,7 +557,7 @@ const update = () => {
   draw(fields, rows);
   $("diagnostics").innerHTML = checked.diagnostics.length
     ? checked.diagnostics.map((d, i) => `<li data-i="${i}"><span class="pos">${d.loc.line}:${d.loc.column}</span><span class="code">${escapeHtml(d.code)}</span><span>${escapeHtml(d.message)}${d.fix ? ' <b class="fixable">fixable</b>' : ""}</span></li>`).join("")
-    : `<li class="ok">No problems. The template can be registered.</li>`;
+    : `<li class="ok">No problems found. The template is valid.</li>`;
   $("diagnostics").onclick = (event) => {
     const item = event.target.closest("li[data-i]");
     if (item) reveal(checked.diagnostics[Number(item.dataset.i)].loc);
@@ -564,35 +568,52 @@ const update = () => {
   $("fix").textContent = `Fix ${fixable}`;
   if (checked.diagnostics.length > 0) {
     $("stats").innerHTML = `<b>${checked.diagnostics.length}</b> problem${checked.diagnostics.length === 1 ? "" : "s"} · not compiled`;
-    $("output").textContent = "The template has problems, so it is not compiled.";
-    $("preview").srcdoc = `<style>${PAGE_CSS}</style><p class="empty">The template has problems, so it is not rendered.</p>`;
+    $("output").textContent = "The template has errors and was not compiled.";
+    $("preview").srcdoc = `<style>${PAGE_CSS}</style><p class="empty">The template has errors and was not rendered.</p>`;
     return;
   }
   const compiled = L.compileTemplate(source, options);
-  if (!compiled.ok) return;
+  if (!compiled.ok) {
+    $("stats").textContent = "Compilation failed.";
+    $("output").textContent = "The template could not be compiled.";
+    $("preview").srcdoc = `<style>${PAGE_CSS}</style><p class="empty">The template could not be compiled.</p>`;
+    return;
+  }
   try {
     const run = () => L.render(compiled.program, data, { platform: PLATFORM, context: { messages: MESSAGES } });
+    const firstStart = performance.now();
     const output = run();
-    let best = Infinity;
-    for (let round = 0; round < 5; round++) {
+    const firstMs = performance.now() - firstStart;
+    let best = firstMs;
+    // Cap synchronous timing to ~10 ms total so large templates never freeze editing.
+    const budgetEnd = performance.now() + 10;
+    const batch = firstMs > 0.5 ? 1 : 40;
+    for (let round = 0; round < 5 && performance.now() < budgetEnd; round++) {
       const start = performance.now();
-      for (let i = 0; i < 200; i++) run();
-      best = Math.min(best, (performance.now() - start) / 200);
+      for (let i = 0; i < batch; i++) run();
+      best = Math.min(best, (performance.now() - start) / batch);
     }
     const bytes = new TextEncoder().encode(JSON.stringify(compiled.program)).length;
     const { maxOps } = compiled.program;
     const limit = L.DEFAULT_LIMITS.ops.toLocaleString("en");
-    $("stats").innerHTML = `${Number.isFinite(maxOps) ? `at most <b>${maxOps.toLocaleString("en")}</b> of ${limit} operations` : `no bound; stops at <b>${limit}</b> operations`} · program <b>${(bytes / 1000).toFixed(1)}</b> kB · rendered in <b>${(best * 1000).toFixed(1)}</b> µs`;
+    $("stats").innerHTML = `${Number.isFinite(maxOps) ? `at most <b>${maxOps.toLocaleString("en")}</b> of ${limit} operations` : `no static bound; stops at <b>${limit}</b> operations`} · program <b>${(bytes / 1000).toFixed(1)}</b> kB · rendered in <b>${(best * 1000).toFixed(1)}</b> µs`;
     $("output").textContent = output;
-    $("preview").srcdoc = example.format === "html" ? `<style>${PAGE_CSS}</style>${output.replace(/src="[^"]*\/covers\/[^"]*"/g, `src="${COVER}"`)}` : `<pre style="font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;margin:12px">${escapeHtml(output)}</pre>`;
+    if (example.format === "html") {
+      const previewHtml = output.replace(/src="[^"]*\/covers\/[^"]*"/g, `src="${COVER}"`);
+      $("preview").srcdoc = /^\s*<!doctype\s+html/i.test(previewHtml)
+        ? previewHtml
+        : `<style>${PAGE_CSS}</style>${previewHtml}`;
+    } else {
+      $("preview").srcdoc = `<pre style="font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;margin:12px">${escapeHtml(output)}</pre>`;
+    }
   } catch (error) {
     $("stats").textContent = String(error);
     $("output").textContent = String(error);
+    $("preview").srcdoc = `<style>${PAGE_CSS}</style><p class="empty">${escapeHtml(String(error))}</p>`;
   }
 };
 
 const showPane = (name) => {
-  pane = name;
   for (const tab of document.querySelectorAll(".tab")) tab.setAttribute("aria-selected", String(tab.dataset.pane === name));
   for (const el of document.querySelectorAll(".pane")) el.hidden = el.id !== name;
 };
@@ -600,7 +621,7 @@ const load = (index) => {
   example = EXAMPLES[index];
   $("rules").value = example.rules ?? "default";
   $("source").value = example.source;
-  $("schema").textContent = schemaOf() ? JSON.stringify(SCHEMA, null, 2) : "This example has no data definition. The template reads any name from the data.";
+  $("schema").textContent = schemaOf() ? JSON.stringify(SCHEMA, null, 2) : "This example has no schema. The template can read any field from the data.";
   fit = true;
   update();
 };
@@ -623,7 +644,7 @@ $("source").onkeydown = (event) => {
   area.oninput();
 };
 $("data").oninput = () => {
-  try { data = JSON.parse($("data").value); update(); } catch { $("stats").textContent = "The data is not valid JSON."; }
+  try { data = JSON.parse($("data").value); update(); } catch { $("stats").textContent = "Invalid JSON in the Data tab."; }
 };
 
 const svg = $("svg");
@@ -676,7 +697,12 @@ svg.addEventListener("pointerup", (event) => {
   const row = document.elementFromPoint(event.clientX, event.clientY)?.closest?.(".node");
   if (row) reveal(rowsNow[Number(row.dataset.row)].loc);
 });
+svg.addEventListener("pointercancel", () => {
+  drag = undefined;
+  $("canvas").classList.remove("drag");
+});
 const zoom = (factor) => {
+  if (view.k <= 0) return;
   fit = false;
   const cx = $("canvas").clientWidth / 2;
   const cy = $("canvas").clientHeight / 2;

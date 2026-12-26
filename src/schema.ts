@@ -1,6 +1,6 @@
 import type { Diagnostic, Expr, Literal } from "./ast.ts";
 import { ownValue } from "./own.ts";
-import { EXTERNAL_URL, SAFE_URL, normalizeUrl } from "./url.ts";
+import { EXTERNAL_URL, SAFE_URL, normalizeUrl, urlParts } from "./url.ts";
 
 /** Subset of JSON Schema (Draft 2020-12) accepted by Loominate. */
 export type JsonSchema = {
@@ -189,6 +189,28 @@ export const extendDescribed = <T extends Readonly<Record<string, unknown>> & { 
   return lazyVariants(merged, { members: state.members, fields: merged, cache: state.cache });
 };
 
+/** Memoized non-null copies of nullable schemas (`type: ["T", "null"]` or multi-variant `anyOf`), preserving identity. */
+const nonNullSchemas = new WeakMap<JsonSchema, JsonSchema>();
+
+const withoutNullType = (schema: JsonSchema, nonNullType: string): JsonSchema => {
+  const cached = nonNullSchemas.get(schema);
+  if (cached !== undefined) return cached;
+  const stripped: JsonSchema = { ...schema, type: nonNullType };
+  nonNullSchemas.set(schema, stripped);
+  return stripped;
+};
+
+const withoutNullAnyOf = (schema: JsonSchema, nonNull: readonly Described[]): JsonSchema => {
+  const cached = nonNullSchemas.get(schema);
+  if (cached !== undefined) return cached;
+  const stripped: JsonSchema = {
+    ...(schema.description === undefined ? {} : { description: schema.description }),
+    anyOf: nonNull.map((m) => m.schema),
+  };
+  nonNullSchemas.set(schema, stripped);
+  return stripped;
+};
+
 /** Describe an `anyOf` schema from its member descriptions. */
 const describeAnyOf = (schema: JsonSchema, members: readonly Described[]): Described => {
   // Treat null inside member `type` arrays and nested `anyOf` schemas as nullable too.
@@ -197,7 +219,8 @@ const describeAnyOf = (schema: JsonSchema, members: readonly Described[]): Descr
   const first = nonNull[0];
   if (nonNull.length > 1 && nonNull.every((m) => m.kind === "object")) {
     // Compute `variants` lazily to avoid quadratic copying across deeply nested `anyOf`.
-    const fields = { kind: "object", nullable, schema } as const;
+    const nonNullSchema = nullable ? withoutNullAnyOf(schema, nonNull) : schema;
+    const fields = { kind: "object", nullable, schema: nonNullSchema } as const;
     return lazyVariants(fields, { members: nonNull, fields, cache: {} });
   }
   if (nonNull.length !== 1 || first === undefined) return { kind: "unknown", nullable, schema };
@@ -208,6 +231,7 @@ const describeAnyOf = (schema: JsonSchema, members: readonly Described[]): Descr
 const describeLeaf = (schema: JsonSchema): Described => {
   if (schema.anyOf !== undefined) return { kind: "unknown", nullable: false, schema };
   if (schema.const !== undefined) {
+    if (schema.const === null) return { kind: "null", nullable: true, schema };
     const kind =
       typeof schema.const === "boolean"
         ? "boolean"
@@ -219,10 +243,12 @@ const describeLeaf = (schema: JsonSchema): Described => {
   if (Array.isArray(schema.type)) {
     const types: readonly string[] = schema.type;
     const nonNull = types.filter((t) => t !== "null");
+    const nullable = nonNull.length < types.length;
+    const single = nonNull.length === 1 ? nonNull[0] : undefined;
     return {
-      kind: nonNull.length === 1 ? toKind(nonNull[0]) : "unknown",
-      nullable: nonNull.length < types.length,
-      schema,
+      kind: single !== undefined ? toKind(single) : "unknown",
+      nullable,
+      schema: nullable && single !== undefined ? withoutNullType(schema, single) : schema,
     };
   }
   return {
@@ -456,7 +482,8 @@ export const sameType = (a: JsonSchema, b: JsonSchema): boolean => {
     x.kind === y.kind &&
     x.nullable === y.nullable &&
     x.schema.contentMediaType === y.schema.contentMediaType &&
-    x.schema.format === y.schema.format
+    x.schema.format === y.schema.format &&
+    isFragmentUrl(x.schema) === isFragmentUrl(y.schema)
   );
 };
 
@@ -484,7 +511,7 @@ export const createTypeKey = (): ((schema: JsonSchema | undefined) => string) =>
       const base = `${d.kind}${d.nullable ? "?" : ""}`;
       if ((SCALAR_KINDS.has(d.kind) || d.kind === "null") && d.variants === undefined) {
         const { format, contentMediaType } = d.schema;
-        return `${prefix}${base}:${JSON.stringify([format ?? null, contentMediaType ?? null, d.schema.const ?? null])}${suffix}`;
+        return `${prefix}${base}:${JSON.stringify([format ?? null, contentMediaType ?? null, d.schema.const ?? null, isFragmentUrl(d.schema)])}${suffix}`;
       }
       const items = d.schema.items;
       if (d.kind !== "array" || items === undefined || visiting.has(d.schema)) {
@@ -521,17 +548,19 @@ const RELATIVE_URL_SCHEMA: JsonSchema = {
   description: "relative URL written in the template",
 };
 
+const isSafeRelativePart = (part: string): boolean =>
+  SAFE_URL.test(part) && !EXTERNAL_URL.test(part) && !/^mailto:/i.test(part);
+
 /**
- * Type of a string written in a template: a literal in an expression, a string in a `let` value,
- * or a quoted prop. A relative URL has the type of a URL, so it can be passed on to a URL
- * attribute like a quoted URL attribute value. Absolute URLs must come from data fields with
- * `format: "uri"`.
+ * Type of a string literal written in a template (in an expression, `let` value, or quoted prop).
+ * Relative URLs receive `format: "uri"` so they can be passed to URL attributes. Every whitespace-
+ * or comma-separated part must also be a relative URL so multi-URL strings (`srcset`, `ping`)
+ * cannot smuggle external or unsafe URLs. Absolute URLs must come from `format: "uri"` data fields.
  */
 export const writtenStringSchema = (value: string): JsonSchema => {
-  const url = normalizeUrl(value);
-  return SAFE_URL.test(url) && !EXTERNAL_URL.test(url) && !/^mailto:/i.test(url)
-    ? RELATIVE_URL_SCHEMA
-    : STRING_SCHEMA;
+  const whole = normalizeUrl(value);
+  if (!isSafeRelativePart(whole)) return STRING_SCHEMA;
+  return urlParts(value, true).every(isSafeRelativePart) ? RELATIVE_URL_SCHEMA : STRING_SCHEMA;
 };
 
 /** Schema for a literal value. Shared by checker and compiler. */
@@ -556,6 +585,8 @@ export const assignableTo = (target: TypedValue, value: TypedValue): boolean => 
   if (t.schema === v.schema) return true;
   // A null value is assignable to any nullable target.
   if (v.kind === "null") return t.nullable || target.nullable;
+  // Fragment URLs from string interpolation cannot be passed where a general `format: "uri"` is expected (e.g. `srcset`).
+  if (isFragmentUrl(v.schema) && !isFragmentUrl(t.schema)) return false;
   return (
     SCALAR_KINDS.has(t.kind) &&
     t.kind === v.kind &&
@@ -565,68 +596,117 @@ export const assignableTo = (target: TypedValue, value: TypedValue): boolean => 
 };
 
 /**
- * Returns a schema that both values fit, or `undefined` if their types differ. Used for the items
- * of lists and the branches of `if` in `let` values. Scalars must agree on HTML, and different
- * `format` values merge into no format;
- * objects must have the same properties; lists merge their items and keep the larger `maxItems`.
+ * Returns a schema compatible with both `a` and `b`, or `undefined` if their types conflict.
+ * Used for list items and `if` branches in `let` declarations. Scalars must agree on HTML media
+ * type, while differing `format` values merge to a plain scalar. Objects must have identical keys,
+ * and arrays merge their item types while keeping the larger `maxItems`. Traverses schemas
+ * iteratively so deeply nested or cyclic `$defs` schemas never overflow the stack.
  */
 export const mergeSchemas = (a: JsonSchema, b: JsonSchema): JsonSchema | undefined => {
-  if (a === b) return a;
-  const x = describe(a);
-  const y = describe(b);
-  if (x.kind === "null") return withNull(b);
-  if (y.kind === "null") return withNull(a);
-  const wrap = (schema: JsonSchema): JsonSchema =>
-    x.nullable || y.nullable ? withNull(schema) : schema;
-  if (x.kind !== y.kind || x.kind === "unknown") return undefined;
-  if (x.schema === y.schema) return wrap(x.schema);
-  if (SCALAR_KINDS.has(x.kind)) {
-    if (x.schema.contentMediaType !== y.schema.contentMediaType) return undefined;
-    // Values with different formats merge into a value without a format, which is always safe.
-    const { contentMediaType } = x.schema;
-    const format = x.schema.format === y.schema.format ? x.schema.format : undefined;
-    return wrap({
-      type: x.kind,
-      description: x.schema.description ?? "value",
-      ...(format === undefined ? {} : { format }),
-      ...(contentMediaType === undefined ? {} : { contentMediaType }),
-    });
+  type MutableSchema = { -readonly [K in keyof JsonSchema]: JsonSchema[K] };
+  type PendingMerge = {
+    readonly left: JsonSchema;
+    readonly right: JsonSchema;
+    readonly assign: (child: JsonSchema) => void;
+  };
+  const seen = new Map<JsonSchema, Map<JsonSchema, JsonSchema>>();
+  const remember = (left: JsonSchema, right: JsonSchema, merged: JsonSchema): void => {
+    let inner = seen.get(left);
+    if (inner === undefined) {
+      inner = new Map();
+      seen.set(left, inner);
+    }
+    inner.set(right, merged);
+  };
+  const pending: PendingMerge[] = [];
+  const mergeNode = (left: JsonSchema, right: JsonSchema): JsonSchema | undefined => {
+    if (left === right) return left;
+    const x = describe(left);
+    const y = describe(right);
+    if (x.kind === "null") return withNull(right);
+    if (y.kind === "null") return withNull(left);
+    const wrap = (schema: JsonSchema): JsonSchema =>
+      x.nullable || y.nullable ? withNull(schema) : schema;
+    if (x.kind !== y.kind || x.kind === "unknown") return undefined;
+    if (x.schema === y.schema) return wrap(x.schema);
+    const cached = seen.get(x.schema)?.get(y.schema);
+    if (cached !== undefined) return wrap(cached);
+    if (SCALAR_KINDS.has(x.kind)) {
+      if (x.schema.contentMediaType !== y.schema.contentMediaType) return undefined;
+      // Values with different formats merge into a value without a format, which is always safe.
+      const { contentMediaType } = x.schema;
+      const format = x.schema.format === y.schema.format ? x.schema.format : undefined;
+      if (format === "uri" && (isFragmentUrl(x.schema) || isFragmentUrl(y.schema))) {
+        return wrap(FRAGMENT_SCHEMA);
+      }
+      return wrap({
+        type: x.kind,
+        description: x.schema.description ?? "value",
+        ...(format === undefined ? {} : { format }),
+        ...(contentMediaType === undefined ? {} : { contentMediaType }),
+      });
+    }
+    if (x.kind === "array") {
+      const merged: MutableSchema = {
+        type: "array",
+        description: x.schema.description ?? "list",
+        // A list without `maxItems` has no bound, and neither does the merged list.
+        maxItems: Math.max(
+          x.schema.maxItems ?? Number.POSITIVE_INFINITY,
+          y.schema.maxItems ?? Number.POSITIVE_INFINITY,
+        ),
+      };
+      remember(x.schema, y.schema, merged);
+      const ix = x.schema.items;
+      const iy = y.schema.items;
+      if (ix !== undefined && iy !== undefined) {
+        pending.push({
+          left: ix,
+          right: iy,
+          assign: (child) => {
+            merged.items = child;
+          },
+        });
+      } else if (ix !== undefined || iy !== undefined) {
+        merged.items = ix ?? iy;
+      }
+      return wrap(merged);
+    }
+    if (x.variants !== undefined || y.variants !== undefined) return undefined;
+    const px = x.schema.properties ?? {};
+    const py = y.schema.properties ?? {};
+    const keys = Object.keys(px);
+    if (keys.length !== Object.keys(py).length) return undefined;
+    const properties: Record<string, JsonSchema> = {};
+    const merged: MutableSchema = {
+      type: "object",
+      description: x.schema.description ?? "object",
+      properties,
+      required: keys,
+    };
+    remember(x.schema, y.schema, merged);
+    for (const key of keys) {
+      const sx = ownValue(px, key);
+      const sy = ownValue(py, key);
+      if (sx === undefined || sy === undefined) return undefined;
+      pending.push({
+        left: sx,
+        right: sy,
+        assign: (child) => {
+          Object.defineProperty(properties, key, { value: child, enumerable: true });
+        },
+      });
+    }
+    return wrap(merged);
+  };
+  const root = mergeNode(a, b);
+  if (root === undefined) return undefined;
+  for (let task = pending.pop(); task !== undefined; task = pending.pop()) {
+    const child = mergeNode(task.left, task.right);
+    if (child === undefined) return undefined;
+    task.assign(child);
   }
-  if (x.kind === "array") {
-    const ix = x.schema.items;
-    const iy = y.schema.items;
-    const items = ix === undefined || iy === undefined ? (ix ?? iy) : mergeSchemas(ix, iy);
-    if (items === undefined && ix !== undefined && iy !== undefined) return undefined;
-    return wrap({
-      type: "array",
-      description: x.schema.description ?? "list",
-      // A list without `maxItems` has no bound, and neither has the merged list.
-      maxItems: Math.max(
-        x.schema.maxItems ?? Number.POSITIVE_INFINITY,
-        y.schema.maxItems ?? Number.POSITIVE_INFINITY,
-      ),
-      ...(items === undefined ? {} : { items }),
-    });
-  }
-  if (x.variants !== undefined || y.variants !== undefined) return undefined;
-  const px = x.schema.properties ?? {};
-  const py = y.schema.properties ?? {};
-  const keys = Object.keys(px);
-  if (keys.length !== Object.keys(py).length) return undefined;
-  const properties: Record<string, JsonSchema> = {};
-  for (const key of keys) {
-    const sx = ownValue(px, key);
-    const sy = ownValue(py, key);
-    const merged = sx === undefined || sy === undefined ? undefined : mergeSchemas(sx, sy);
-    if (merged === undefined) return undefined;
-    Object.defineProperty(properties, key, { value: merged, enumerable: true });
-  }
-  return wrap({
-    type: "object",
-    description: x.schema.description ?? "object",
-    properties,
-    required: keys,
-  });
+  return root;
 };
 
 /** Return a nullable version of the schema. */
@@ -786,13 +866,17 @@ const ANYOF_EXCLUSIVE = [
   "const",
 ] as const;
 
-/** Find the closest matching property name when a name is missing from the schema. */
-/** Type of a URL that refers to a place in the same document, such as `#top`. */
+/** Schema for a same-document fragment URL such as `#top`. */
 const FRAGMENT_SCHEMA: JsonSchema = { type: "string", format: "uri", description: "fragment URL" };
 
+/** Returns true if `schema` represents an interpolated `#...` fragment URL (valid in single-URL attributes only). */
+export const isFragmentUrl = (schema: JsonSchema): boolean =>
+  describe(schema).schema === FRAGMENT_SCHEMA;
+
 /**
- * Type of a string with embedded values. A string whose text starts with `#` stays inside the
- * same document whatever the values are, so it has the type of a URL.
+ * Type of a string with embedded values. A string starting with `#` stays within the same document
+ * for single-URL attributes, so it receives `format: "uri"`. (Multi-URL attributes reject `concat`
+ * and fragment URLs separately in the checker so embedded values cannot inject additional URL candidates.)
  */
 export const concatSchema = (expr: Extract<Expr, { kind: "concat" }>): JsonSchema => {
   const [first] = expr.parts;
@@ -801,7 +885,12 @@ export const concatSchema = (expr: Extract<Expr, { kind: "concat" }>): JsonSchem
     : STRING_SCHEMA;
 };
 
+/** Maximum identifier length considered for typo suggestions, keeping edit distance strictly bounded. */
+const MAX_SUGGESTION_NAME = 64;
+
+/** Find the closest matching candidate name when an identifier is unknown. */
 export const closestName = (name: string, candidates: readonly string[]): string | undefined => {
+  if (name.length > MAX_SUGGESTION_NAME) return undefined;
   /** Edit distance where swapping two neighboring characters counts as one edit. */
   const distance = (a: string, b: string): number => {
     let before: number[] = [];
@@ -827,6 +916,7 @@ export const closestName = (name: string, candidates: readonly string[]): string
   let best: string | undefined;
   let bestDistance = Math.max(2, Math.floor(name.length / 3));
   for (const candidate of candidates) {
+    if (candidate.length > MAX_SUGGESTION_NAME) continue;
     // The distance is at least the difference in length, so such a candidate cannot be chosen.
     // This keeps the work bounded for a name of any length.
     if (Math.abs(name.length - candidate.length) > bestDistance) continue;

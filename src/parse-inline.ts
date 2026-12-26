@@ -2,7 +2,7 @@ import type { Attr, AttrValue, Diagnostic, Loc } from "./ast.ts";
 import { parseExpr, parseString, plainText, stringExpr } from "./expr.ts";
 import { isIdentPart, isIdentStart, lineEnd } from "./source.ts";
 
-/** Parsed element head (`tag.class(attrs)`) shared by indent and brace syntax. */
+/** Parsed element head (`tag.class(attrs)`). */
 export type ElementHead = {
   readonly tag: string;
   readonly attrs: Attr[];
@@ -123,8 +123,11 @@ export const parseElementHead = (
           recover();
           break;
         }
-        // A string followed by a filter, like `title="nav.home" | t`, is an expression.
-        if (!/^[ \t]*\|(?!\|)/.test(source.slice(string.end, string.end + 64))) {
+        // A string followed by a filter, such as `title="nav.home" | t`, is an expression.
+        let afterString = string.end;
+        while (source[afterString] === " " || source[afterString] === "\t") afterString++;
+        const hasPipe = source[afterString] === "|" && source[afterString + 1] !== "|";
+        if (!hasPipe) {
           const written = source.slice(p + 2, string.end - 2).trim();
           const quote = p;
           p = string.end;
@@ -140,7 +143,7 @@ export const parseElementHead = (
               fix: {
                 start: quote,
                 end: string.end,
-                text: /^if\s/.test(written) ? `(${written})` : written,
+                text: /^if[\s(]/.test(written) ? `(${written})` : written,
               },
             });
           }
@@ -152,6 +155,24 @@ export const parseElementHead = (
           recover();
           break;
         }
+        const initialExpr = stringExpr(string.parts, locate(p));
+        const initial = {
+          expr:
+            string.raw === true && initialExpr.kind === "literal"
+              ? { ...initialExpr, raw: true as const }
+              : initialExpr,
+          end: string.end,
+        };
+        const result = parseExpr(source, p, locate, false, initial);
+        if (!result.ok) {
+          diagnostics.push(result.diagnostic);
+          recover();
+          break;
+        }
+        p = result.end;
+        if (add(name, { kind: "expr", expr: result.expr }, loc)) continue;
+        recover();
+        break;
       }
       const result = parseExpr(source, p, locate);
       if (!result.ok) {

@@ -1,15 +1,15 @@
-import { DATE_PATTERN } from "./filters.ts";
+import { isDateValue } from "./filters.ts";
 import { ownValue } from "./own.ts";
 import { linkSchema, schemaStructureError, type JsonSchema } from "./schema.ts";
 
-/** A place where data does not match its definition. `path` starts at `$`, like `$.works[2].title`. */
+/** A validation problem in input data. `path` starts at `$`, such as `$.works[2].title`. */
 export type DataProblem = { readonly path: string; readonly message: string };
 
-/** Data nested deeper than this is not checked further, so the check does not overflow the stack. */
+/** Maximum data nesting depth to prevent stack overflow. */
 const MAX_DEPTH = 200;
-/** An `anyOf` nested deeper than this in other `anyOf`s, as one that includes itself is, is not followed. */
+/** Maximum nested `anyOf` branching depth (prevents cycles in self-referential `anyOf` schemas). */
 const MAX_CHOICES = 50;
-/** The number of values one check visits. Data larger than this is reported and not checked further. */
+/** Maximum values visited in a single validation call. */
 const MAX_VISITS = 1_000_000;
 
 type Found = DataProblem & {
@@ -67,11 +67,11 @@ const check = (
   if (depth > MAX_DEPTH || choices > MAX_CHOICES) {
     return [{ path, message: "is nested too deeply to check" }];
   }
-  if (++state.visits > MAX_VISITS) return [{ path, message: "the data is too large to check" }];
+  if (++state.visits > MAX_VISITS) return [{ path, message: "is too large to check" }];
   if (schema.anyOf !== undefined && schema.anyOf.length > 0) {
     let best: Found[] | undefined;
     let bestScore = Number.POSITIVE_INFINITY;
-    /** The types of the members, while every member refuses the value by its type. */
+    /** Accepted types across all variants while every variant rejects the value by type. */
     let types: string[] | undefined = [];
     for (const member of schema.anyOf) {
       const found = check(member, value, path, depth, state, choices + 1);
@@ -79,7 +79,7 @@ const check = (
       const [first] = found;
       const refused = first?.path === path && first.types !== undefined ? first.types : undefined;
       types = types === undefined || refused === undefined ? undefined : [...types, ...refused];
-      // A member of the type of the value whose fixed values match is the kind the data means.
+      // A variant matching the value's type and const discriminators identifies the intended variant.
       const other = refused !== undefined || found.some((problem) => problem.fixed === true);
       const score = found.length + (other ? 1000 : 0);
       if (score < bestScore) {
@@ -98,7 +98,7 @@ const check = (
   }
   if (typeof value === "string") {
     const { format } = schema;
-    if ((format === "date" || format === "date-time") && !DATE_PATTERN.test(value)) {
+    if ((format === "date" || format === "date-time") && !isDateValue(value, format)) {
       return [
         {
           path,
@@ -139,11 +139,17 @@ const check = (
     if (inner.length >= state.limit) break;
   }
   for (const name of schema.required ?? []) {
+    if (found.length >= state.limit) break;
     if (!Object.hasOwn(value, name))
       found.push({ path: memberPath(path, name), message: "is missing" });
   }
   if (schema.additionalProperties === false) {
     for (const name of Object.keys(value)) {
+      if (found.length >= state.limit) break;
+      if (++state.visits > MAX_VISITS) {
+        found.push({ path, message: "is too large to check" });
+        break;
+      }
       if (ownValue(properties, name) === undefined) {
         found.push({ path: memberPath(path, name), message: "is not in the definition" });
       }
@@ -153,14 +159,14 @@ const check = (
 };
 
 /**
- * Returns where data does not match its definition, at most `limit` places. The definition is a
- * schema the checker accepts; a schema it rejects gives no problems here, because the checker
- * reports it.
+ * Validates data against a schema and returns up to `limit` problems.
+ * Returns an empty array for structurally invalid schemas.
  */
 export const validateData = (schema: JsonSchema, data: unknown, limit = 20): DataProblem[] => {
-  if (schemaStructureError(schema) !== undefined) return [];
-  const state: State = { visits: 0, limit };
+  const max = Math.max(0, Math.floor(limit));
+  if (max === 0 || schemaStructureError(schema) !== undefined) return [];
+  const state: State = { visits: 0, limit: max };
   return check(linkSchema(schema), data, "$", 0, state)
-    .slice(0, limit)
+    .slice(0, max)
     .map(({ path, message }) => ({ path, message }));
 };

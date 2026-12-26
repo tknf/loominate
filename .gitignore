@@ -8,3 +8,6 @@ dist/
 .wrangler/
 coverage/
 target/
+editors/zed/extension.wasm
+editors/zed/grammars/
+playground/dist/

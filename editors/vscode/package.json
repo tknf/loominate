@@ -43,7 +43,7 @@
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "description": "The loominate command that starts the language server. When empty, the extension uses node_modules/.bin/loominate of a workspace folder, then loominate on the PATH."
+          "description": "Path to the loominate executable. When empty, uses `node_modules/.bin/loominate` in a workspace folder, falling back to `loominate` on `PATH`."
         }
       }
     }
@@ -57,7 +57,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "The language server is a program of the workspace, so it starts only in a trusted workspace. Syntax highlighting works in any workspace.",
+      "description": "The language server may run an executable from the workspace, so it only starts in trusted workspaces. Syntax highlighting works in any workspace.",
       "restrictedConfigurations": [
         "loominate.server.path"
       ]

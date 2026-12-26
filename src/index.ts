@@ -7,13 +7,17 @@ import { linkShared, parseSharedSources, type SharedSources } from "./shared.ts"
 
 export type {
   Attr,
+  AttrValue,
   BaseForm,
+  BinaryOp,
   Diagnostic,
   Expr,
   Fix,
   Literal,
   Loc,
+  NamedValue,
   Node,
+  ParseResult,
   StructType,
   Suggestion,
 } from "./ast.ts";
@@ -29,7 +33,7 @@ export {
 } from "./editor.ts";
 export { applyFixes, fixTemplate } from "./fix.ts";
 export { formatTemplate } from "./format.ts";
-export type { PlatformFilter } from "./filters.ts";
+export type { FilterContext, PlatformFilter } from "./filters.ts";
 export {
   BUILTIN_FORMATS,
   CSV_FORMAT,
@@ -55,9 +59,9 @@ export {
   type PlatformRenderer,
   type RenderOptions,
 } from "./render.ts";
-export { scan, type ScanContext, type ScanState } from "./scan.ts";
+export { scan, type Bracket, type ScanContext, type ScanState } from "./scan.ts";
 export { DEFAULT_SECURITY, type OptionalRule, type SecurityRules } from "./security.ts";
-export type { JsonSchema } from "./schema.ts";
+export type { JsonSchema, ValueKind } from "./schema.ts";
 export type { SharedSources } from "./shared.ts";
 
 export type CheckResult = {

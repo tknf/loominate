@@ -19,7 +19,8 @@ const patternsOf = (value: unknown, out: { name: string; pattern: string }[] = [
   } else if (isRecord(value)) {
     for (const key of ["match", "begin", "end"]) {
       const pattern = value[key];
-      if (typeof pattern === "string") out.push({ name: String(value["name"] ?? ""), pattern });
+      const name = typeof value["name"] === "string" ? value["name"] : "";
+      if (typeof pattern === "string") out.push({ name, pattern });
     }
     for (const item of Object.values(value)) patternsOf(item, out);
   }

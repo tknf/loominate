@@ -1,12 +1,6 @@
 import type { Literal } from "./ast.ts";
 import { UnknownFormatError, resolveFormat, type DataValue, type OutputFormat } from "./formats.ts";
-import {
-  BUILTIN_FILTERS,
-  type FilterContext,
-  type FilterDefinition,
-  type FilterRunContext,
-  visitsOf,
-} from "./filters.ts";
+import { BUILTIN_FILTERS, type FilterContext, type FilterRunContext, visitsOf } from "./filters.ts";
 import {
   Escape,
   IR_VERSION,
@@ -16,7 +10,7 @@ import {
   type Program,
   type ValueRef,
 } from "./ir.ts";
-import { DEFAULT_LIMITS, RenderLimitError } from "./limits.ts";
+import { DEFAULT_LIMITS, RenderLimitError, stringOps } from "./limits.ts";
 import { escapeScript, writeJson } from "./json.ts";
 import { defaultPlural, fillMessage, messageText } from "./message.ts";
 import { ownValue } from "./own.ts";
@@ -64,11 +58,11 @@ const toText = (v: unknown): string =>
   typeof v === "string" || typeof v === "number" ? String(v) : "";
 
 /**
- * A text that starts with a character a spreadsheet reads as the start of a formula, including
- * the full-width forms some locales read the same way. One such character alone, like a `-` for
- * a missing value, is not a formula.
+ * Matches strings that start with a spreadsheet formula trigger (including full-width forms and
+ * leading spaces or vertical whitespace before a trigger). A lone single trigger character such as
+ * `-` is left unchanged.
  */
-const FORMULA_START = /^[=+\-@\t\r\n＝＋－＠][\s\S]/;
+const FORMULA_START = /^(?:[=+\-@\t\r\n＝＋－＠][\s\S]|[ \v\f]+[=+\-@\t\r\n＝＋－＠])/;
 
 const toDataValue = (v: unknown): DataValue =>
   typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? v : null;
@@ -103,13 +97,15 @@ class Renderer {
   readonly formulas: boolean;
   /** Data form: the open containers and the number of members or items each has. */
   readonly containers: Container[] = [];
-  /** Table form: the number of cells of the current row. */
+  /** Table form: cell count in the current row. */
   cellIndex = 0;
   /** Containers of the value a `let` is building. A new `let` starts a new stack. */
   build: BuildFrame[] = [];
   /** The value built so far by the innermost `let`. */
   built: unknown = null;
   count = 0;
+  /** Cumulative length of intermediate strings allocated during this render. */
+  allocated = 0;
   out = "";
 
   constructor(program: Program, data: unknown, options: RenderOptions, format: OutputFormat) {
@@ -135,7 +131,7 @@ class Renderer {
     this.formulas = program.formulas === true;
   }
 
-  /** The text of a cell. A text that would start a formula follows a `'`; a number does not. */
+  /** Formats a table cell, prefixing formula-trigger strings with `'` unless `formulas` is enabled. */
   cellText(v: unknown): string {
     const text = toText(v);
     return typeof v === "string" && !this.formulas && FORMULA_START.test(text) ? `'${text}` : text;
@@ -147,17 +143,19 @@ class Renderer {
   }
 
   write(s: string): void {
+    if (!(this.out.length + s.length <= this.maxOutput)) {
+      throw new RenderLimitError("output", this.maxOutput);
+    }
     this.out += s;
-    if (!(this.out.length <= this.maxOutput)) throw new RenderLimitError("output", this.maxOutput);
   }
 
-  filterOf(name: string): FilterDefinition | undefined {
-    const builtin = ownValue(BUILTIN_FILTERS, name);
-    if (builtin !== undefined) return builtin;
-    const run = ownValue(this.options.filters, name);
-    return run === undefined
-      ? undefined
-      : { check: () => ({ ok: false, message: "" }), run, perItem: false };
+  /** Caps cumulative intermediate string allocations to bound heap usage (e.g. `let` arrays holding copies). */
+  chargeAlloc(length: number): void {
+    if (length <= 0) return;
+    this.allocated += length;
+    if (!(this.allocated <= this.maxOutput * 4)) {
+      throw new RenderLimitError("output", this.maxOutput);
+    }
   }
 
   value(ref: ValueRef): unknown {
@@ -202,35 +200,62 @@ class Renderer {
         let joined = "";
         for (const part of e.parts) {
           const v = this.evaluate(part);
-          if (typeof v === "string") joined += v;
-          else if (typeof v === "number") joined += String(v);
+          const text = typeof v === "string" ? v : typeof v === "number" ? String(v) : "";
+          if (text === "") continue;
+          // Check output limit before concatenating so intermediate strings cannot exceed maxOutput.
+          if (!(joined.length + text.length <= this.maxOutput)) {
+            throw new RenderLimitError("output", this.maxOutput);
+          }
+          joined += text;
         }
-        // Reject a string over the output limit even when it is not output.
-        if (!(joined.length <= this.maxOutput)) {
-          throw new RenderLimitError("output", this.maxOutput);
-        }
+        const extra = stringOps(joined.length);
+        if (extra > 0) this.tick(extra);
+        this.chargeAlloc(joined.length);
         return joined;
       }
       case "range": {
-        // Abort before allocating the range array if its length alone exceeds the limit.
+        // Abort before allocating the range array if it would exceed the remaining operation budget.
         const length = Math.max(0, e.to - e.from + 1);
-        if (!(length <= this.limit)) throw new RenderLimitError("ops", this.limit);
+        if (!(this.count + length <= this.limit)) throw new RenderLimitError("ops", this.limit);
         return Array.from({ length }, (_, i) => e.from + i);
       }
       case "f": {
         const input = this.evaluate(e.input);
-        const filter = this.filterOf(e.name);
-        this.tick(1 + (Array.isArray(input) ? visitsOf(filter, input.length, e.args) : 0));
-        const result = filter === undefined ? undefined : filter.run(input, e.args, this.context);
-        // Reject strings exceeding the output limit even when not emitted (e.g. input to `size`).
-        if (typeof result === "string" && !(result.length <= this.maxOutput)) {
-          throw new RenderLimitError("output", this.maxOutput);
+        const builtin = ownValue(BUILTIN_FILTERS, e.name);
+        const stringCost = typeof input === "string" ? stringOps(input.length) : 0;
+        if (builtin !== undefined) {
+          this.tick(
+            1 + stringCost + (Array.isArray(input) ? visitsOf(builtin, input.length, e.args) : 0),
+          );
+          const result = builtin.run(input, e.args, this.context);
+          if (typeof result === "string") {
+            if (!(result.length <= this.maxOutput)) {
+              throw new RenderLimitError("output", this.maxOutput);
+            }
+            const outCost = stringOps(result.length);
+            if (outCost > stringCost) this.tick(outCost - stringCost);
+            if (result !== input) this.chargeAlloc(result.length);
+          }
+          return result;
+        }
+        const platform = ownValue(this.options.filters, e.name);
+        this.tick(1 + stringCost);
+        const result = platform === undefined ? undefined : platform(input, e.args);
+        if (typeof result === "string") {
+          if (!(result.length <= this.maxOutput)) {
+            throw new RenderLimitError("output", this.maxOutput);
+          }
+          const outCost = stringOps(result.length);
+          if (outCost > stringCost) this.tick(outCost - stringCost);
+          if (result !== input) this.chargeAlloc(result.length);
         }
         return result;
       }
       case "json": {
         const value = this.evaluate(e.e);
-        return writeJson(value, e.shape, () => this.tick(1), this.maxOutput);
+        const json = writeJson(value, e.shape, (n) => this.tick(n), this.maxOutput);
+        this.chargeAlloc(json.length);
+        return json;
       }
       case "msg": {
         const key = this.evaluate(e.key);
@@ -245,7 +270,12 @@ class Renderer {
         const { messages, plural } = this.context;
         const message =
           typeof key === "string" ? messageText(ownValue(messages, key), count, plural) : undefined;
-        return message === undefined ? key : fillMessage(message, values, this.maxOutput);
+        if (message === undefined) return key;
+        const filled = fillMessage(message, values, this.maxOutput);
+        const extra = stringOps(Math.max(message.length, filled.length));
+        if (extra > 0) this.tick(extra);
+        this.chargeAlloc(filled.length);
+        return filled;
       }
       case "bin":
         switch (e.op) {
@@ -255,10 +285,24 @@ class Renderer {
             return truthy(this.evaluate(e.l)) || truthy(this.evaluate(e.r));
           case "??":
             return this.evaluate(e.l) ?? this.evaluate(e.r);
-          case "==":
-            return (this.evaluate(e.l) ?? null) === (this.evaluate(e.r) ?? null);
-          case "!=":
-            return (this.evaluate(e.l) ?? null) !== (this.evaluate(e.r) ?? null);
+          case "==": {
+            const l = this.evaluate(e.l) ?? null;
+            const r = this.evaluate(e.r) ?? null;
+            if (typeof l === "string" && typeof r === "string" && l.length === r.length) {
+              const extra = stringOps(l.length);
+              if (extra > 0) this.tick(extra);
+            }
+            return l === r;
+          }
+          case "!=": {
+            const l = this.evaluate(e.l) ?? null;
+            const r = this.evaluate(e.r) ?? null;
+            if (typeof l === "string" && typeof r === "string" && l.length === r.length) {
+              const extra = stringOps(l.length);
+              if (extra > 0) this.tick(extra);
+            }
+            return l !== r;
+          }
           case "<":
             return compare(this.evaluate(e.l), this.evaluate(e.r), (a, b) => a < b);
           case "<=":
@@ -278,17 +322,47 @@ class Renderer {
     if (escapeText === undefined || escapeAttr === undefined) return;
     const s = typeof v === "string" ? v : typeof v === "number" ? String(v) : undefined;
     if (s === undefined) return;
-    if (esc === Escape.text) this.write(escapeText(s));
-    else if (esc === Escape.attr) this.write(escapeAttr(s));
-    // A value with a `url()` that refers outside the document is not output.
-    else if (esc === Escape.css) this.write(isSafeCssValue(s) ? escapeAttr(s) : "");
-    else if (esc === Escape.url || esc === Escape.urlList) {
+    if (esc === Escape.text) {
+      if (!(this.out.length + s.length <= this.maxOutput)) {
+        throw new RenderLimitError("output", this.maxOutput);
+      }
+      this.write(escapeText(s));
+    } else if (esc === Escape.attr) {
+      if (!(this.out.length + s.length <= this.maxOutput)) {
+        throw new RenderLimitError("output", this.maxOutput);
+      }
+      this.write(escapeAttr(s));
+    } else if (esc === Escape.css) {
+      // Discarded CSS values do not grow `this.out`, so charge string-scanning ops on them.
+      const extra = stringOps(s.length);
+      if (extra > 0) this.tick(extra);
+      if (!isSafeCssValue(s)) return;
+      if (!(this.out.length + s.length <= this.maxOutput)) {
+        throw new RenderLimitError("output", this.maxOutput);
+      }
+      this.write(escapeAttr(s));
+    } else if (esc === Escape.url || esc === Escape.urlList) {
+      // Charge string-scanning ops before validating so oversized/repeated URL checks stay bounded.
+      const extra = stringOps(s.length);
+      if (extra > 0) this.tick(extra);
       const list = esc === Escape.urlList;
+      const onBatch = list ? () => this.tick(1) : undefined;
       const { schemes } = this;
-      const safe = schemes === undefined ? isSafeUrl(s, list) : hasSchemeOf(s, list, schemes);
-      this.write(escapeAttr(safe ? s : UNSAFE_URL_REPLACEMENT));
-    } else if (esc === Escape.script) this.write(escapeScript(s));
-    else this.write(s);
+      const safe =
+        schemes === undefined
+          ? isSafeUrl(s, list, onBatch)
+          : hasSchemeOf(s, list, schemes, onBatch);
+      const out = safe ? s : UNSAFE_URL_REPLACEMENT;
+      if (!(this.out.length + out.length <= this.maxOutput)) {
+        throw new RenderLimitError("output", this.maxOutput);
+      }
+      this.write(escapeAttr(out));
+    } else if (esc === Escape.script) {
+      if (!(this.out.length + s.length <= this.maxOutput)) {
+        throw new RenderLimitError("output", this.maxOutput);
+      }
+      this.write(escapeScript(s));
+    } else this.write(s);
   }
 
   /** Data form: outputs the item separator when the innermost container is an array. */
@@ -306,8 +380,13 @@ class Renderer {
     if (top === undefined) this.built = v;
     else if (Array.isArray(top.c)) top.c.push(v);
     else if (top.key !== undefined) {
-      // `defineProperty` keeps a key such as `__proto__` an own property.
-      Object.defineProperty(top.c, top.key, { value: v, enumerable: true, writable: true });
+      // `defineProperty` keeps keys such as `__proto__` as own data properties.
+      Object.defineProperty(top.c, top.key, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
       top.key = undefined;
     }
   }
@@ -368,20 +447,47 @@ class Renderer {
       const v = this.evaluate(part);
       const s = typeof v === "string" ? v : typeof v === "number" ? String(v) : "";
       if (s === "") continue;
+      const nextLength = joined === "" ? s.length : joined.length + 1 + s.length;
+      if (!(nextLength <= this.maxOutput)) throw new RenderLimitError("output", this.maxOutput);
       joined = joined === "" ? s : `${joined} ${s}`;
     }
     if (joined !== "" && this.escapeAttr !== undefined) {
+      const extra = stringOps(joined.length);
+      if (extra > 0) this.tick(extra);
+      this.chargeAlloc(joined.length);
+      if (!(this.out.length + joined.length + 9 <= this.maxOutput)) {
+        throw new RenderLimitError("output", this.maxOutput);
+      }
       this.write(` class="${this.escapeAttr(joined)}"`);
     }
   }
 
   each(op: Extract<Op, { k: "each" }>): void {
+    const { slots, loopIndex, loopLength } = this;
+    if (op.list.k === "range") {
+      const length = Math.max(0, op.list.to - op.list.from + 1);
+      if (length === 0) {
+        this.run(op.alternate);
+        return;
+      }
+      const savedIndex = loopIndex[op.slot] ?? 0;
+      const savedLength = loopLength[op.slot] ?? 0;
+      loopLength[op.slot] = length;
+      if (op.body.length === 0) this.tick(length);
+      for (let i = 0; i < length; i++) {
+        slots[op.slot] = op.list.from + i;
+        loopIndex[op.slot] = i;
+        this.run(op.body);
+      }
+      loopIndex[op.slot] = savedIndex;
+      loopLength[op.slot] = savedLength;
+      return;
+    }
     const list = this.evaluate(op.list);
     if (!Array.isArray(list) || list.length === 0) {
       this.run(op.alternate);
       return;
     }
-    const { slots, loopIndex, loopLength } = this;
     const savedIndex = loopIndex[op.slot] ?? 0;
     const savedLength = loopLength[op.slot] ?? 0;
     loopLength[op.slot] = list.length;
@@ -400,7 +506,7 @@ class Renderer {
     const component = this.program.components[op.c];
     const { slots, loopIndex, loopLength, depths } = this;
     const depth = depths[op.c] ?? 0;
-    if (component === undefined || depth >= component.depth) return;
+    if (component === undefined || !(depth < component.depth)) return;
     // Saving and restoring slots is only needed when recursing into the component's own body.
     const reentrant = depth > 0;
     const { params, slotStart, slotEnd } = component;
@@ -486,24 +592,40 @@ class Renderer {
           top.n++;
           break;
         }
-        case "dv":
+        case "dv": {
           if (format.base !== "data") break;
           this.beginItem();
-          this.write(format.value(toDataValue(this.evaluate(op.e)), this.containers.length));
+          const v = toDataValue(this.evaluate(op.e));
+          if (typeof v === "string" && !(this.out.length + v.length <= this.maxOutput)) {
+            throw new RenderLimitError("output", this.maxOutput);
+          }
+          this.write(format.value(v, this.containers.length));
           break;
-        case "cell":
+        }
+        case "cell": {
           if (format.base !== "table") break;
-          this.write(format.cell(this.cellText(this.evaluate(op.e)), this.cellIndex));
+          const text = this.cellText(this.evaluate(op.e));
+          if (!(this.out.length + text.length <= this.maxOutput)) {
+            throw new RenderLimitError("output", this.maxOutput);
+          }
+          this.write(format.cell(text, this.cellIndex));
           this.cellIndex++;
           break;
+        }
         case "re":
           if (format.base !== "table") break;
           this.write(format.rowEnd);
           this.cellIndex = 0;
           break;
-        case "tv":
-          if (format.base === "text") this.write(format.value(toText(this.evaluate(op.e))));
+        case "tv": {
+          if (format.base !== "text") break;
+          const text = toText(this.evaluate(op.e));
+          if (!(this.out.length + text.length <= this.maxOutput)) {
+            throw new RenderLimitError("output", this.maxOutput);
+          }
+          this.write(format.value(text));
           break;
+        }
         case "call":
           this.call(op);
           break;

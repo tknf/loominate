@@ -1,4 +1,4 @@
-import { scan, type ScanContext } from "./scan.ts";
+import { scanLines, type ScanContext } from "./scan.ts";
 
 const INDENT = "  ";
 
@@ -19,8 +19,8 @@ export const formatTemplate = (source: string): string => {
     readonly context: ScanContext;
     readonly depth: number;
   }[] = [];
-  const last = scan(source, source.length, (offset, state) => {
-    lines.push({ offset, context: state.context, depth: state.brackets.length });
+  const last = scanLines(source, source.length, (offset, context, depth) => {
+    lines.push({ offset, context, depth });
   });
   const out: string[] = [];
   lines.forEach((line, i) => {

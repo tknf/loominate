@@ -1,6 +1,6 @@
 /**
- * Ways to write here what authors know from other template languages, PHP, and JavaScript. The
- * parser and the checker add these to their messages so an error names the fix.
+ * Hints mapping syntax from other template languages, PHP, and JavaScript to Loominate
+ * equivalents so diagnostics include the fix immediately.
  */
 
 import { FORBIDDEN_ELEMENTS } from "./html.ts";
@@ -15,14 +15,14 @@ const OUTPUT = "output a value with `=value`";
 const COMPONENT = "define a reusable part with `component Name(props) { }`";
 const CASE = 'write `if value == "a" { } else if value == "b" { }`';
 
-/** Foreign words with one certain replacement, word for word. */
+/** Foreign keywords with a single unambiguous replacement. */
 export const FOREIGN_REPLACEMENTS: Readonly<Record<string, string>> = {
   elsif: "else if",
   elif: "else if",
   elseif: "else if",
 };
 
-/** Words that start a statement in other languages, with the way to write the same here. */
+/** Statement keywords from other languages mapped to their Loominate equivalents. */
 export const FOREIGN_WORDS: Readonly<Record<string, string>> = {
   for: LOOP,
   foreach: LOOP,
@@ -66,9 +66,11 @@ const REGISTER = `the platform can register a filter for this, or ${PLATFORM_VAL
 const STYLE = "put the CSS in a separate file and give the element a class";
 const SCRIPT =
   "put the JavaScript in a separate file and mark the element with a class or a `data-` attribute";
-const BY_PLATFORM = "the platform writes it, in a platform component where it provides one";
+const BY_PLATFORM = "the platform emits it (or provides a platform component for it)";
 
-/** Elements a template cannot write, with where the same thing is written instead. */
+const RAW_PARSER = "it disables normal HTML parsing";
+
+/** Default-forbidden elements and where the same functionality belongs instead. */
 const FORBIDDEN_ELEMENT_HINTS: Readonly<Record<string, string>> = {
   style: STYLE,
   script: SCRIPT,
@@ -76,26 +78,32 @@ const FORBIDDEN_ELEMENT_HINTS: Readonly<Record<string, string>> = {
   meta: BY_PLATFORM,
   base: BY_PLATFORM,
   form: `a form sends data to the platform, so ${BY_PLATFORM}`,
+  plaintext: `${RAW_PARSER}; ${BY_PLATFORM}`,
+  xmp: `${RAW_PARSER}; ${BY_PLATFORM}`,
+  noembed: `${RAW_PARSER}; ${BY_PLATFORM}`,
+  noframes: `${RAW_PARSER}; ${BY_PLATFORM}`,
+  noscript: `${RAW_PARSER}; ${BY_PLATFORM}`,
 };
 
 const ALLOW = "or have the platform allow it with the `security` option";
 
-/** Where to write what a forbidden element does. */
-export const forbiddenElementHint = (tag: string): string =>
-  `${
-    ownValue(FORBIDDEN_ELEMENT_HINTS, tag) ??
-    (FORBIDDEN_ELEMENTS.has(tag)
-      ? `it loads another document or program; ${BY_PLATFORM}`
-      : "the platform does not allow it")
-  }, ${ALLOW}`;
+/** Explains why a forbidden element is rejected and where to handle it instead. */
+export const forbiddenElementHint = (tag: string): string => {
+  const known = ownValue(FORBIDDEN_ELEMENT_HINTS, tag);
+  if (known !== undefined) return `${known}, ${ALLOW}`;
+  if (FORBIDDEN_ELEMENTS.has(tag)) {
+    return `it loads another document or program; ${BY_PLATFORM}, ${ALLOW}`;
+  }
+  return "disallowed by the platform's `security.forbiddenElements` configuration";
+};
 
-/** Where to write what a forbidden attribute does: `style`, or an event handler such as `onclick`. */
+/** Explains where to move the behavior of a forbidden attribute (`style` or an `on*` event handler). */
 export const forbiddenAttributeHint = (name: string): string | undefined => {
   const hint = name === "style" ? STYLE : name.startsWith("on") ? SCRIPT : undefined;
   return hint === undefined ? undefined : `${hint}, ${ALLOW}`;
 };
 
-/** Filters of other template languages, with the way to get the same result here. */
+/** Filter names from other template languages mapped to their Loominate equivalents. */
 export const FOREIGN_FILTERS: Readonly<Record<string, string>> = {
   default: "write `value ?? fallback`",
   escape: ESCAPED,

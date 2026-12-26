@@ -1,5 +1,5 @@
 /**
- * LiquidJS templates used for speed comparisons. They output the same HTML as the A1 samples (`poc/notations/A1/`).
+ * LiquidJS templates used for speed comparisons. They output the same HTML as `bench/templates/*.loom`.
  * Only HTML fields and platform components are output with `| raw`.
  */
 export const liquidTemplates = {

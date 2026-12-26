@@ -237,6 +237,6 @@ describe("content: limits", () => {
     const many = `component Many() { ${"=slot ".repeat(400)} }\n`;
     const source = `${many}Many { ${"=title ".repeat(400)} }`;
     expect(codesOf(source)).toEqual(["limit/ops"]);
-    expect(messageOf(source)).toContain("writing out the content");
+    expect(messageOf(source)).toContain("expanding component slot content");
   });
 });

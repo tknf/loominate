@@ -7,7 +7,7 @@
     "problems": true
   },
   {
-    "name": "Whole page (HTML rules off)",
+    "name": "Whole page (security rules off)",
     "file": "whole-page.loom",
     "format": "html",
     "rules": "off"

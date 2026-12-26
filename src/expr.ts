@@ -15,7 +15,7 @@ const KEYWORDS = new Set(["and", "or", "not", "true", "false", "null", "if", "th
 class ExprError extends Error {
   readonly offset: number;
   readonly code: string;
-  /** Where parsing can go on; the callers continue after this offset. */
+  /** Offset where callers can resume parsing. */
   readonly end: number;
   readonly fix: Fix | undefined;
   constructor(
@@ -44,21 +44,21 @@ export type StringResult =
       /** True for a raw string. */
       readonly raw?: true;
     }
-  /** `message` is undefined when the string is not closed. `end` is where parsing can go on. */
+  /** `message` is undefined when the string is unclosed. `end` is where callers can resume parsing. */
   | {
       readonly ok: false;
       readonly message: string | undefined;
       readonly offset: number;
       readonly end: number;
-      /** The correction of the problem in an embedded value, when it has one. */
+      /** Unambiguous auto-fix for a problem in an embedded value, if one exists. */
       readonly fix?: Fix;
     };
 
 export const SINGLE_QUOTES = 'strings are written with double quotes, like `"text"`';
 
 /**
- * Reads a string in single quotes at `start`, as other languages write it. Returns the offset of
- * its closing quote and, when the text means the same in double quotes, the correction.
+ * Reads a single-quoted string starting at `start` and returns its closing quote offset, plus an
+ * auto-fix when double quotes preserve the exact text.
  */
 export const singleQuotedAt = (
   source: string,
@@ -169,8 +169,10 @@ export const parseExpr = (
   start: number,
   locate: (offset: number) => Loc,
   embedded = false,
+  initial?: { readonly expr: Expr; readonly end: number },
 ): ExprResult => {
   let pos = start;
+  let initialPrimary = initial;
   let nodes = 0;
   /** Number of open parentheses. Inside parentheses, an expression may span lines. */
   let parens = 0;
@@ -239,32 +241,35 @@ export const parseExpr = (
 
   /** Parse a literal filter argument. */
   const parseLiteral = (filter: string): Literal => {
+    const argBegin = skip(pos);
     const expr = parsePrimary();
     if (expr.kind !== "literal") {
       throw new ExprError(
-        pos,
+        argBegin,
         filter === "t"
-          ? "pass a value to `t` by name, like `t(count=cart.count)`"
+          ? "arguments to `t` must be named, like `t(count=cart.count)`"
           : "filter arguments must be literals",
+        undefined,
+        pos,
       );
     }
     return expr.value;
   };
 
   /**
-   * `list[0]` of other languages. A whole number counted from 0 becomes `nth` counted from 1; the
-   * correction is certain when nothing is read from the item, as in `list[0].name`.
+   * Reports bracket indexing (`list[0]`) from other languages. A literal non-negative integer
+   * converts to 1-based `nth` when no property or nested index follows.
    */
   const indexError = (list: string): ExprError => {
     const index = /^\[\s*(\d{1,9})\s*\]/.exec(source.slice(pos, pos + 16));
     const position = index === null ? undefined : Number(index[1]) + 1;
-    // Parsing goes on after the brackets and the names read from the item.
+    // Resume parsing after the brackets and any chained property accesses.
     const rest = /^\[[^\]\n]*\]?[A-Za-z0-9_.[\]]*/.exec(source.slice(pos, pos + 256));
     const end = pos + (rest === null ? 1 : rest[0].length) - 1;
     if (index === null || position === undefined) {
       return new ExprError(
         pos,
-        `write \`${list} | nth(1)\` for the first item, \`| nth(2)\` for the second; \`[ ]\` is not used, and the position is a number written in the template`,
+        `\`[ ]\` indexing is not supported; use \`${list} | nth(1)\` with a 1-based literal integer`,
         undefined,
         end,
       );
@@ -273,14 +278,14 @@ export const parseExpr = (
     if (after === "." || after === "[") {
       return new ExprError(
         pos,
-        `name the item first with \`let item = ${list} | nth(${position})\`, then read \`item\` inside \`if item { }\`; \`[ ]\` is not used`,
+        `\`[ ]\` indexing is not supported; bind the item with \`let item = ${list} | nth(${position})\` and guard it with \`if item { }\``,
         undefined,
         end,
       );
     }
     return new ExprError(
       pos,
-      `write \`${list} | nth(${position})\` instead of \`${list}${index[0]}\`; positions count from 1`,
+      `write \`${list} | nth(${position})\` instead of \`${list}${index[0]}\`; positions are 1-based`,
       undefined,
       end,
       { start: pos, end: pos + index[0].length, text: ` | nth(${position})` },
@@ -289,6 +294,12 @@ export const parseExpr = (
 
   const parsePrimary = (): Expr => {
     count();
+    if (initialPrimary !== undefined) {
+      const pre = initialPrimary;
+      initialPrimary = undefined;
+      pos = pre.end;
+      return pre.expr;
+    }
     skipSpaces();
     const begin = pos;
     const loc = locate(begin);
@@ -383,10 +394,11 @@ export const parseExpr = (
   };
 
   const parseUnary = (): Expr => {
+    if (initialPrimary !== undefined) return parseCompare();
     const word = peekWord();
     if (word?.word === "not") {
       count();
-      const loc = locate(pos);
+      const loc = locate(skip(pos));
       pos = word.next;
       return { kind: "not", operand: parseUnary(), loc };
     }
@@ -509,9 +521,10 @@ export const parseExpr = (
     return { kind: "cond", test, consequent, alternate, loc };
   };
 
-  const parseExpression = (): Expr => (peekWord()?.word === "if" ? parseConditional() : parseOr());
+  const parseExpression = (): Expr =>
+    initialPrimary === undefined && peekWord()?.word === "if" ? parseConditional() : parseOr();
 
-  /** Reports an operator of another language after an expression, with the way to write it here. */
+  /** Reports an operator from another language after an expression with its Loominate equivalent. */
   const rejectOperator = (): void => {
     const p = skip(pos);
     const c = source[p];

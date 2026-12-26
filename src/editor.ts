@@ -1,25 +1,26 @@
 import type { Node } from "./ast.ts";
-import { check, type CheckOptions } from "./check.ts";
+import { checkAndCompile, type CheckObserver, type CheckOptions } from "./check.ts";
 import { BUILTIN_FILTERS } from "./filters.ts";
 import { baseOf, resolveFormat, BUILTIN_FORMATS } from "./formats.ts";
 import { KNOWN_ELEMENTS, isComponentTag } from "./html.ts";
 import { resolveSecurity } from "./security.ts";
 import { parse } from "./parse.ts";
-import { scan } from "./scan.ts";
+import { scan, type ScanContext } from "./scan.ts";
+import { isEscaped, RAW_QUOTE } from "./source.ts";
 import { describe, isHtml, isUri, type JsonSchema } from "./schema.ts";
 import { linkShared } from "./shared.ts";
 
-/** A suggestion for the text at a position of a template. */
+/** Completion item for a position in a template. */
 export type Completion = {
   readonly label: string;
   readonly kind: "value" | "filter" | "keyword" | "element" | "component" | "prop";
-  /** The type of a value, or the way to write a filter or a component. */
+  /** Value type or signature for a filter or component. */
   readonly detail?: string;
-  /** The description of a value in the data schema. */
+  /** Field description from the data schema. */
   readonly documentation?: string;
 };
 
-/** What a reference at a position of a template is. `start` and `end` are offsets. */
+/** Information about a resolved reference at a position in a template. `start` and `end` are offsets. */
 export type Hover = {
   readonly name: string;
   readonly type: string;
@@ -28,7 +29,7 @@ export type Hover = {
   readonly end: number;
 };
 
-/** A name that cannot be written in a template, used in place of the text being completed. */
+/** Sentinel identifier substituted at the cursor to collect in-scope completion candidates. */
 const PLACEHOLDER = "loominate_completion_";
 
 /** The arguments a built-in filter is written with. */
@@ -66,18 +67,18 @@ export const typeLabel = (schema: JsonSchema): string => {
   return described.nullable && kind !== "null" ? `${label} or null` : label;
 };
 
-/** Checks a template that may not parse yet, so the observer sees as much of it as possible. */
+/** Checks a template that may not parse yet, skipping IR compilation since only observations are needed. */
 const observe = (
   source: string,
   options: CheckOptions,
-  observer: Parameters<typeof check>[2],
+  observer: CheckObserver | undefined,
 ): readonly Node[] => {
   const format = resolveFormat(options.format ?? "html", options.formats);
   if (format === undefined) return [];
   const base = baseOf(format);
   const parsed = parse(source, base);
   const linked = linkShared(parsed.nodes, options.shared, base);
-  check(linked.nodes, options, observer);
+  checkAndCompile(linked.nodes, options, observer, false);
   return linked.nodes;
 };
 
@@ -88,27 +89,16 @@ const toCompletion = (name: string, schema: JsonSchema): Completion => ({
   documentation: schema.description,
 });
 
-/** The props of a component the template can place: its own, a shared one, or a platform one. */
-const propsOf = (
-  name: string,
-  nodes: readonly Node[],
+/** Returns all component prop lists visible to the template (local, shared, and platform). */
+const allComponentProps = (
+  source: string,
   options: CheckOptions,
-): readonly string[] => {
-  for (const node of nodes) {
-    if (node.kind === "component" && node.name === name) return node.props;
-  }
-  const platform = options.platformComponents ?? {};
-  return Object.hasOwn(platform, name) ? (platform[name]?.props ?? []) : [];
-};
-
-/** Names of the components a template can place, with the way to write each. */
-const componentCompletions = (source: string, options: CheckOptions): Completion[] => {
-  const format = resolveFormat(options.format ?? "html", options.formats);
-  if (format === undefined) return [];
-  const base = baseOf(format);
+): Map<string, readonly string[]> => {
   const definitions = new Map<string, readonly string[]>();
-  const sources = [...Object.values(options.shared ?? {}), source];
-  for (const text of sources) {
+  const format = resolveFormat(options.format ?? "html", options.formats);
+  if (format === undefined) return definitions;
+  const base = baseOf(format);
+  for (const text of [...Object.values(options.shared ?? {}), source]) {
     for (const node of parse(text, base).nodes) {
       if (node.kind === "component") definitions.set(node.name, node.props);
     }
@@ -116,11 +106,127 @@ const componentCompletions = (source: string, options: CheckOptions): Completion
   for (const [name, { props }] of Object.entries(options.platformComponents ?? {})) {
     definitions.set(name, props);
   }
-  return [...definitions].map(([name, props]) => ({
+  return definitions;
+};
+
+/** Completion items for all components available to the template. */
+const componentCompletions = (source: string, options: CheckOptions): Completion[] =>
+  [...allComponentProps(source, options)].map(([name, props]) => ({
     label: name,
     kind: "component",
     detail: `${name}(${props.map((prop) => `${prop}=`).join(" ")})`,
   }));
+
+/** Returns true if the `(` at `parenOffset` starts a parenthesized expression rather than an attribute list. */
+const isExpressionParen = (source: string, parenOffset: number): boolean => {
+  let i = parenOffset - 1;
+  while (
+    i >= 0 &&
+    (source[i] === " " || source[i] === "\t" || source[i] === "\n" || source[i] === "\r")
+  ) {
+    i--;
+  }
+  const ch = source[i];
+  if (ch === undefined || "=<>!?(".includes(ch)) return true;
+  if (isNamePart(ch)) {
+    let begin = i;
+    while (begin > 0 && isNamePart(source[begin - 1])) begin--;
+    return EXPRESSION_WORDS.has(source.slice(begin, i + 1));
+  }
+  return false;
+};
+
+/**
+ * Extracts the tag name immediately preceding `(` (before any `.class` suffixes) in linear time,
+ * avoiding regex backtracking on long identifier-like prefixes.
+ */
+const tagBeforeParen = (source: string, parenOffset: number): string | undefined => {
+  let start = parenOffset;
+  while (start > 0 && /[A-Za-z0-9_.-]/.test(source[start - 1] ?? "")) start--;
+  const head = source.slice(start, parenOffset);
+  if (head === "" || !/[A-Za-z]/.test(head[0] ?? "")) return undefined;
+  const dot = head.indexOf(".");
+  return dot === -1 ? head : head.slice(0, dot);
+};
+
+/**
+ * Finds prop names already written inside the `(...)` list starting at `openParen`, ignoring
+ * strings (including raw `"""..."""` and embedded `{ ... }` strings) and comments.
+ */
+const writtenPropsIn = (source: string, openParen: number): Set<string> => {
+  const written = new Set<string>();
+  let depth = 0;
+  let context: ScanContext = "code";
+  let raw = false;
+  for (let i = openParen + 1; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === "\n") {
+      if (context === "comment") context = "code";
+      continue;
+    }
+    if (context === "comment") continue;
+    if (context === "string") {
+      if (raw) {
+        if (source.startsWith(RAW_QUOTE, i)) {
+          context = "code";
+          raw = false;
+          i += RAW_QUOTE.length - 1;
+        }
+      } else if (ch === "\\" && isEscaped(source[i + 1])) i++;
+      else if (ch === '"') context = "code";
+      else if (ch === "{") context = "embed";
+      continue;
+    }
+    if (context === "embed") {
+      if (ch === '"') {
+        context = "inner-string";
+        raw = source.startsWith(RAW_QUOTE, i);
+        if (raw) i += RAW_QUOTE.length - 1;
+      } else if (ch === "}") context = "string";
+      continue;
+    }
+    if (context === "inner-string") {
+      if (raw) {
+        if (source.startsWith(RAW_QUOTE, i)) {
+          context = "embed";
+          raw = false;
+          i += RAW_QUOTE.length - 1;
+        }
+      } else if (ch === "\\" && isEscaped(source[i + 1])) i++;
+      else if (ch === '"') context = "embed";
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      context = "comment";
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      context = "string";
+      raw = source.startsWith(RAW_QUOTE, i);
+      if (raw) i += RAW_QUOTE.length - 1;
+      continue;
+    }
+    if (ch === "(") {
+      depth++;
+      continue;
+    }
+    if (ch === ")") {
+      if (depth === 0) break;
+      depth--;
+      continue;
+    }
+    if (depth === 0 && ch !== undefined && /[A-Za-z_]/.test(ch)) {
+      const begin = i;
+      while (isNamePart(source[i])) i++;
+      const name = source.slice(begin, i);
+      let q = i;
+      while (source[q] === " " || source[q] === "\t") q++;
+      if (source[q] === "=" && source[q + 1] !== "=") written.add(name);
+      i--;
+    }
+  }
+  return written;
 };
 
 /**
@@ -168,8 +274,8 @@ export const completeTemplate = (
     dot !== -1 ||
     (previous !== undefined && "=<>!?".includes(previous)) ||
     EXPRESSION_WORDS.has(previousWord) ||
-    // `name=(` starts a parenthesized expression; `tag(` starts an attribute list.
-    (previous === "(" && /[=(]\s*$/.test(source.slice(0, before)));
+    // `name=(` and `if (` start a parenthesized expression; `tag(` starts an attribute list.
+    (previous === "(" && isExpressionParen(source, before));
 
   if (inExpression) {
     const found = new Map<string, JsonSchema>();
@@ -185,18 +291,12 @@ export const completeTemplate = (
   }
 
   if (innermost?.open === "(") {
-    // Inside the parentheses of a component placement, suggest the props not written yet.
-    const head = /([A-Za-z][A-Za-z0-9_-]*)(?:\.[A-Za-z0-9_.-]*)?$/.exec(
-      source.slice(0, innermost.offset),
-    );
-    const tag = head?.[1];
+    // Inside the parentheses of a component placement, suggest props not written yet.
+    const tag = tagBeforeParen(source, innermost.offset);
     if (tag === undefined || !isComponentTag(tag)) return [];
-    const written = new Set(
-      [...source.slice(innermost.offset + 1, start).matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*=/g)].map(
-        (match) => match[1],
-      ),
-    );
-    return propsOf(tag, observe(source, options, undefined), options)
+    const written = writtenPropsIn(source, innermost.offset);
+    const props = allComponentProps(source, options).get(tag) ?? [];
+    return props
       .filter((prop) => !written.has(prop))
       .map((prop): Completion => ({ label: prop, kind: "prop", detail: `${prop}=` }))
       .filter(matches);

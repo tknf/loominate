@@ -240,4 +240,24 @@ describe("typeLabel", () => {
   ] satisfies [JsonSchema, string][])("%j", (value, label) => {
     expect(typeLabel(value)).toBe(label);
   });
+
+  test("completeTemplate handles long identifier prefixes linearly without ReDoS and supports if (", () => {
+    const hostile = `${"a".repeat(50_000)}!(`;
+    const start = performance.now();
+    expect(completeTemplate(hostile, hostile.length, { schema })).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(200);
+    const inIfParen = completeTemplate("if (ti) { }", 6, { schema }).map((c) => c.label);
+    expect(inIfParen).toContain("title");
+  });
+
+  test("hoverTemplate omits sentinel description in schemaless mode", () => {
+    const hover = hoverTemplate("h1 { =title }", 8, {});
+    expect(hover).toMatchObject({ name: "title", type: "unknown", description: undefined });
+  });
+
+  test("completeTemplate ignores raw strings and embedded strings when tracking written component props", () => {
+    const src = 'component Card(a, b, c) { p { =a } }\nCard(a="""x\\""" b="{ title ?? "c=1" }" ';
+    const labels = completeTemplate(src, src.length, { schema }).map((c) => c.label);
+    expect(labels).toEqual(["c"]);
+  });
 });

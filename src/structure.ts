@@ -10,9 +10,9 @@ type Component = Extract<Node, { kind: "component" }>;
 const CONTEXT_NAMES: Readonly<Record<Context, string>> = {
   members: "an object",
   values: "an array",
-  rows: "the rows of a table",
+  rows: "a table",
   cells: "a row",
-  lines: "the lines of a text",
+  lines: "a text template",
   parts: "a line",
 };
 
@@ -90,121 +90,65 @@ export const checkStructure = (
   let rowCells: number | undefined;
   /** The cell counts and object keys of component bodies, computed once per component. */
   const cellCounts = new Map<string, number | undefined>();
+  const cyclicCellComponents = new Set<string>();
   const componentKeys = new Map<string, ReadonlySet<string>>();
-  const visiting = new Set<string>();
+  /** Worklist of component bodies to walk iteratively without cross-component stack growth. */
+  const pendingWalks: { readonly list: readonly Node[]; readonly context: Context }[] = [];
 
-  const placeIn = (node: Extract<Node, { kind: "element" }>, context: Context): void => {
-    const definition = definitions.get(node.tag);
-    if (definition === undefined) return;
-    const known = componentContexts.get(node.tag);
-    if (known === undefined) {
-      componentContexts.set(node.tag, context);
-      walk(definition.body, context);
-    } else if (known !== context) {
-      report(
-        "structure/component-context",
-        `${node.tag} is placed in ${CONTEXT_NAMES[known]} elsewhere, so it cannot be placed in ${CONTEXT_NAMES[context]}`,
-        node.loc,
-      );
+  /** Collects component names placed in `list` (for cell/key dependency graphs, bounded AST depth). */
+  const collectPlacementDeps = (list: readonly Node[], out: Set<string>): void => {
+    for (const node of list) {
+      if (node.kind === "if") {
+        collectPlacementDeps(node.consequent, out);
+        collectPlacementDeps(node.alternate, out);
+      } else if (isPlacement(node) && definitions.has(node.tag)) {
+        out.add(node.tag);
+      }
     }
   };
 
-  const walk = (list: readonly Node[], context: Context): void => {
-    if (context === "members") checkKeys(list, new Set());
-    for (const node of list) {
-      if (node.kind === "component") continue;
-      if (!accepts(context, node)) {
-        report(
-          "structure/context",
-          `${nodeName(node)} cannot be written in ${CONTEXT_NAMES[context]}`,
-          node.loc,
-        );
+  /** Computes `componentKeys` iteratively in post-order using an explicit DFS stack. */
+  const keysOf = (start: string): ReadonlySet<string> => {
+    const cached = componentKeys.get(start);
+    if (cached !== undefined) return cached;
+    if (!definitions.has(start)) return new Set();
+    const inProgress = new Set<string>();
+    const frames: { name: string; deps: readonly string[]; index: number }[] = [];
+    const push = (name: string): void => {
+      const def = definitions.get(name);
+      if (def === undefined) return;
+      inProgress.add(name);
+      const deps = new Set<string>();
+      collectPlacementDeps(def.body, deps);
+      frames.push({ name, deps: [...deps], index: 0 });
+    };
+    const collectKeys = (list: readonly Node[], keys: Set<string>): void => {
+      for (const node of list) {
+        if (node.kind === "entry") keys.add(node.key);
+        else if (node.kind === "if") {
+          collectKeys(node.consequent, keys);
+          collectKeys(node.alternate, keys);
+        } else if (isPlacement(node)) {
+          for (const key of componentKeys.get(node.tag) ?? []) keys.add(key);
+        }
+      }
+    };
+    push(start);
+    for (let top = frames.at(-1); top !== undefined; top = frames.at(-1)) {
+      const dep = top.deps[top.index];
+      top.index += 1;
+      if (dep === undefined) {
+        frames.pop();
+        inProgress.delete(top.name);
+        const def = definitions.get(top.name);
+        const keys = new Set<string>();
+        if (def !== undefined) collectKeys(def.body, keys);
+        componentKeys.set(top.name, keys);
         continue;
       }
-      switch (node.kind) {
-        case "struct":
-          if (node.type === "row") checkRow(node);
-          walk(node.children, innerContext(node.type));
-          break;
-        case "entry":
-          if (node.value.kind === "struct")
-            walk(node.value.children, innerContext(node.value.type));
-          break;
-        case "if":
-          walk(node.consequent, context);
-          walk(node.alternate, context);
-          break;
-        case "each":
-          walk(node.body, context);
-          walk(node.alternate, context);
-          break;
-        case "element":
-          placeIn(node, context);
-          break;
-        default:
-          break;
-      }
+      if (!componentKeys.has(dep) && !inProgress.has(dep)) push(dep);
     }
-  };
-
-  /** Returns the number of cells `list` outputs, or `undefined` if it cannot be determined. */
-  const countCells = (list: readonly Node[]): number | undefined => {
-    let total = 0;
-    for (const node of list) {
-      if (node.kind === "output" || node.kind === "text") total += 1;
-      else if (node.kind === "if") {
-        const consequent = countCells(node.consequent);
-        const alternate = countCells(node.alternate);
-        if (consequent === undefined || alternate === undefined) return undefined;
-        if (consequent !== alternate) {
-          report(
-            "structure/cell-count",
-            `the branches of this \`if\` output ${consequent} and ${alternate} cells; every branch must output the same number of cells`,
-            node.loc,
-          );
-          return undefined;
-        }
-        total += consequent;
-      } else if (isPlacement(node)) {
-        if (visiting.has(node.tag)) {
-          report(
-            "structure/cell-count",
-            `${node.tag} places itself in a row, so its number of cells depends on the data`,
-            node.loc,
-          );
-          return undefined;
-        }
-        const count = componentCells(node.tag);
-        if (count === undefined) return undefined;
-        total += count;
-      }
-    }
-    return total;
-  };
-
-  const componentCells = (name: string): number | undefined => {
-    if (cellCounts.has(name)) return cellCounts.get(name);
-    const definition = definitions.get(name);
-    // A recursive component outputs a number of cells that depends on the data.
-    if (definition === undefined || visiting.has(name)) return undefined;
-    visiting.add(name);
-    const count = countCells(definition.body);
-    visiting.delete(name);
-    cellCounts.set(name, count);
-    return count;
-  };
-
-  const checkRow = (row: Extract<Node, { kind: "struct" }>): void => {
-    const count = countCells(row.children);
-    if (count === undefined) return;
-    if (rowCells === undefined) rowCells = count;
-    else if (count !== rowCells) {
-      report(
-        "structure/cell-count",
-        `this row has ${count} cells, but the first row has ${rowCells}; every row must have the same number of cells`,
-        row.loc,
-      );
-    }
+    return componentKeys.get(start) ?? new Set();
   };
 
   /** Reports a key written twice in one object. Keys in different branches of an `if` may repeat. */
@@ -228,27 +172,156 @@ export const checkStructure = (
     }
   };
 
-  const keysOf = (name: string): ReadonlySet<string> => {
-    const known = componentKeys.get(name);
-    if (known !== undefined) return known;
-    const definition = definitions.get(name);
-    if (definition === undefined || visiting.has(name)) return new Set();
-    visiting.add(name);
-    const keys = new Set<string>();
-    // Duplicates inside the body are reported when the body is walked.
-    const collect = (list: readonly Node[]): void => {
-      for (const node of list) {
-        if (node.kind === "entry") keys.add(node.key);
-        else if (node.kind === "if") {
-          collect(node.consequent);
-          collect(node.alternate);
-        } else if (isPlacement(node)) for (const key of keysOf(node.tag)) keys.add(key);
+  /**
+   * Returns the number of cells `list` outputs, or `undefined` if it cannot be determined.
+   * Assumes non-cyclic callee component cell counts have already been computed in `cellCounts`.
+   */
+  const countCells = (list: readonly Node[], reportCyclic: boolean): number | undefined => {
+    let total = 0;
+    for (const node of list) {
+      if (node.kind === "output" || node.kind === "text") total += 1;
+      else if (node.kind === "if") {
+        const consequent = countCells(node.consequent, reportCyclic);
+        const alternate = countCells(node.alternate, reportCyclic);
+        if (consequent === undefined || alternate === undefined) return undefined;
+        if (consequent !== alternate) {
+          report(
+            "structure/cell-count",
+            `the branches of this \`if\` output ${consequent} and ${alternate} cells; every branch must output the same number of cells`,
+            node.loc,
+          );
+          return undefined;
+        }
+        total += consequent;
+      } else if (isPlacement(node)) {
+        if (reportCyclic && cyclicCellComponents.has(node.tag) && !cellCounts.has(node.tag)) {
+          report(
+            "structure/cell-count",
+            `${node.tag} is a recursive component inside a row, so its cell count depends on the data`,
+            node.loc,
+          );
+          return undefined;
+        }
+        const count = cellCounts.has(node.tag)
+          ? cellCounts.get(node.tag)
+          : componentCells(node.tag);
+        if (count === undefined) return undefined;
+        total += count;
       }
+    }
+    return total;
+  };
+
+  /** Computes `cellCounts` iteratively in post-order using an explicit DFS stack. */
+  const componentCells = (start: string): number | undefined => {
+    if (cellCounts.has(start)) return cellCounts.get(start);
+    if (!definitions.has(start)) return undefined;
+    const inProgress = new Set<string>();
+    const frames: { name: string; deps: readonly string[]; index: number }[] = [];
+    const push = (name: string): void => {
+      const def = definitions.get(name);
+      if (def === undefined) return;
+      inProgress.add(name);
+      const deps = new Set<string>();
+      collectPlacementDeps(def.body, deps);
+      frames.push({ name, deps: [...deps], index: 0 });
     };
-    collect(definition.body);
-    visiting.delete(name);
-    componentKeys.set(name, keys);
-    return keys;
+    push(start);
+    for (let top = frames.at(-1); top !== undefined; top = frames.at(-1)) {
+      const dep = top.deps[top.index];
+      top.index += 1;
+      if (dep === undefined) {
+        frames.pop();
+        inProgress.delete(top.name);
+        const def = definitions.get(top.name);
+        const count = def === undefined ? undefined : countCells(def.body, true);
+        cellCounts.set(top.name, count);
+        continue;
+      }
+      if (inProgress.has(dep)) {
+        cyclicCellComponents.add(dep);
+      } else if (!cellCounts.has(dep)) {
+        push(dep);
+      }
+    }
+    return cellCounts.get(start);
+  };
+
+  const checkRow = (row: Extract<Node, { kind: "struct" }>): void => {
+    const count = countCells(row.children, false);
+    if (count === undefined) return;
+    if (rowCells === undefined) rowCells = count;
+    else if (count !== rowCells) {
+      report(
+        "structure/cell-count",
+        `this row has ${count} cells, but the first row has ${rowCells}; every row must have the same number of cells`,
+        row.loc,
+      );
+    }
+  };
+
+  const placeIn = (node: Extract<Node, { kind: "element" }>, context: Context): void => {
+    const definition = definitions.get(node.tag);
+    if (definition === undefined) return;
+    const known = componentContexts.get(node.tag);
+    if (known === undefined) {
+      componentContexts.set(node.tag, context);
+      if (context === "members") checkKeys(definition.body, new Set());
+      pendingWalks.push({ list: definition.body, context });
+    } else if (known !== context) {
+      report(
+        "structure/component-context",
+        `${node.tag} is placed in ${CONTEXT_NAMES[known]} elsewhere, so it cannot be placed in ${CONTEXT_NAMES[context]}`,
+        node.loc,
+      );
+    }
+  };
+
+  const walkNodes = (list: readonly Node[], context: Context): void => {
+    for (const node of list) {
+      if (node.kind === "component") continue;
+      if (!accepts(context, node)) {
+        report(
+          "structure/context",
+          `${nodeName(node)} cannot be written in ${CONTEXT_NAMES[context]}`,
+          node.loc,
+        );
+        continue;
+      }
+      switch (node.kind) {
+        case "struct":
+          if (node.type === "row") checkRow(node);
+          if (node.type === "object") checkKeys(node.children, new Set());
+          walkNodes(node.children, innerContext(node.type));
+          break;
+        case "entry":
+          if (node.value.kind === "struct") {
+            if (node.value.type === "object") checkKeys(node.value.children, new Set());
+            walkNodes(node.value.children, innerContext(node.value.type));
+          }
+          break;
+        case "if":
+          walkNodes(node.consequent, context);
+          walkNodes(node.alternate, context);
+          break;
+        case "each":
+          walkNodes(node.body, context);
+          walkNodes(node.alternate, context);
+          break;
+        case "element":
+          placeIn(node, context);
+          break;
+        default:
+          break;
+      }
+    }
+  };
+
+  const walk = (list: readonly Node[], context: Context): void => {
+    pendingWalks.push({ list, context });
+    for (let item = pendingWalks.pop(); item !== undefined; item = pendingWalks.pop()) {
+      walkNodes(item.list, item.context);
+    }
   };
 
   if (base === "data") {
@@ -262,7 +335,7 @@ export const checkStructure = (
     ) {
       report(
         "structure/data-root",
-        "a template of the data form must consist of exactly one `object { }` or `array { }`",
+        "a data-format template must have a single top-level `object { }` or `array { }`",
         (others[0] ?? only)?.loc ?? { line: 1, column: 1 },
       );
     }
@@ -274,6 +347,7 @@ export const checkStructure = (
     if (!componentContexts.has(definition.name)) {
       const context = inferContext(base, definition.body);
       componentContexts.set(definition.name, context);
+      if (context === "members") checkKeys(definition.body, new Set());
       walk(definition.body, context);
     }
   }

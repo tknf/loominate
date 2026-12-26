@@ -1,53 +1,54 @@
 import { FORBIDDEN_ELEMENTS } from "./html.ts";
 
 /**
- * Rules that limit what a template can write: those of the HTML format, and `formulas` for the
- * table formats. Each rule has a default that is safe for templates whose authors the platform
- * does not trust; a platform that trusts its templates relaxes a rule or turns it off.
+ * Security rules for HTML output and table formats (such as CSV formula protection).
+ * Defaults assume untrusted template authors; set individual options or `false` to relax them for
+ * trusted templates.
  */
 export type SecurityRules = {
-  /** Names of the elements a template cannot write. An empty list allows every element. */
+  /** Element names disallowed in HTML templates. An empty list allows all elements. */
   readonly forbiddenElements?: readonly string[];
   /**
-   * Names of the attributes a template cannot write. A name that ends in `*` forbids every
-   * attribute that starts with the part before it, like `on*`. An empty list allows every
-   * attribute.
+   * Attribute names disallowed in HTML templates. A trailing `*` matches any attribute with that
+   * prefix (for example, `on*`). An empty list allows all attributes by name.
    */
   readonly forbiddenAttributes?: readonly string[];
   /**
-   * URL schemes a URL attribute accepts, without the colon. A URL without a scheme is always
-   * accepted. `false` accepts every URL: a URL attribute then takes any string and is output with
-   * the escaping of an attribute only.
+   * Allowed URL schemes for URL attributes, without the colon (a trailing colon is tolerated).
+   * Relative URLs are always allowed, except protocol-relative URLs (`//...`) when neither `http`
+   * nor `https` is listed. `false` disables scheme checks on non-resource URL attributes (which
+   * then accept any string with standard attribute escaping only); resource attributes remain
+   * governed by `externalResources`.
    */
   readonly urlSchemes?: readonly string[] | false;
   /**
-   * Whether a template can load a resource from another server, like
-   * `img(src="https://example.com/a.png")`, and write a CSS `url()` that refers outside the
-   * document.
+   * Whether templates may load external resources (such as `img(src="https://example.com/a.png")`)
+   * or reference external URLs in CSS `url()`.
    */
   readonly externalResources?: boolean;
   /**
-   * Whether a cell of a table format can start a formula. Without it, a cell whose text starts
-   * with a character a spreadsheet reads as the start of a formula (`=`, `+`, `-`, `@`, a tab, or
-   * a line end) and goes on after it is written after a `'`, which makes the spreadsheet read it
-   * as text. A number, and one such character alone, is written as it is.
+   * Whether table-format cells may start with a spreadsheet formula trigger. When `false`, string
+   * cells starting with `=`, `+`, `-`, `@`, a tab, a line break, full-width `＝`/`＋`/`－`/`＠`
+   * followed by another character—or leading spaces/vertical whitespace before those triggers—are
+   * prefixed with `'` so spreadsheets treat them as text. Numbers and single-character strings
+   * (such as `-`) are left unchanged.
    */
   readonly formulas?: boolean;
 };
 
-/** The rules that apply where a platform sets none. */
-export const DEFAULT_SECURITY = {
-  forbiddenElements: [...FORBIDDEN_ELEMENTS],
-  forbiddenAttributes: ["style", "on*", "srcdoc"],
-  urlSchemes: ["http", "https", "mailto"],
+/** Default security rules applied when `security` is omitted. */
+export const DEFAULT_SECURITY = Object.freeze({
+  forbiddenElements: Object.freeze([...FORBIDDEN_ELEMENTS]),
+  forbiddenAttributes: Object.freeze(["style", "on*", "srcdoc"]),
+  urlSchemes: Object.freeze(["http", "https", "mailto"]),
   externalResources: false,
   formulas: false,
-} satisfies Required<SecurityRules>;
+}) satisfies Required<SecurityRules>;
 
 /**
- * Rules a platform can turn off by their diagnostic code. Without `schema/max-items`, a list
- * may have no `maxItems`; a template that goes through such a list has no bound the checker can
- * compute, so only the operation count of the engine limits its rendering.
+ * Diagnostic rules a platform can disable via `CheckOptions.disable`. Without `schema/max-items`,
+ * array fields may omit `maxItems`; templates iterating over such lists have no static operation
+ * bound and rely on the render-time operation limit.
  */
 export type OptionalRule =
   | "a11y/img-alt"
@@ -55,15 +56,15 @@ export type OptionalRule =
   | "schema/description"
   | "schema/max-items";
 
-/** The rules in the form the checker and the compiler ask them. */
+/** Normalized security rules used by the checker and compiler. */
 export type Security = {
   readonly forbidsElement: (tag: string) => boolean;
   readonly forbidsAttribute: (name: string) => boolean;
-  /** True when the rules limit attributes: a forbidden attribute or the schemes of URLs. */
+  /** True when attribute restrictions, URL scheme restrictions, or external resource restrictions are active. */
   readonly limitsAttributes: boolean;
-  /** The accepted URL schemes, or `undefined` when every URL is accepted. */
+  /** Allowed URL schemes, or `undefined` when scheme checks are disabled. */
   readonly schemes: ReadonlySet<string> | undefined;
-  /** The accepted schemes when they are not the default ones. The program carries them. */
+  /** Non-default allowed URL schemes stored in the compiled program. */
   readonly customSchemes: readonly string[] | undefined;
   readonly externalResources: boolean;
   readonly formulas: boolean;
@@ -71,7 +72,7 @@ export type Security = {
 
 const lowercase = (names: readonly string[]): string[] => names.map((name) => name.toLowerCase());
 
-/** Resolves the rules a platform sets. `false` turns every rule off. */
+/** Resolves platform security rules. `false` disables all rules. */
 export const resolveSecurity = (rules: SecurityRules | false | undefined): Security => {
   const off = rules === false;
   const set = rules === false || rules === undefined ? {} : rules;
@@ -84,7 +85,7 @@ export const resolveSecurity = (rules: SecurityRules | false | undefined): Secur
   const names = new Set(attributes.filter((name) => !name.endsWith("*")));
   const prefixes = attributes.filter((name) => name.endsWith("*")).map((name) => name.slice(0, -1));
   const urlSchemes = off ? false : (set.urlSchemes ?? DEFAULT_SECURITY.urlSchemes);
-  // A scheme may be written with its colon, like `tel:`.
+  // Tolerate trailing colons such as `tel:`.
   const schemes =
     urlSchemes === false
       ? undefined
@@ -93,14 +94,15 @@ export const resolveSecurity = (rules: SecurityRules | false | undefined): Secur
     schemes !== undefined &&
     schemes.size === DEFAULT_SECURITY.urlSchemes.length &&
     DEFAULT_SECURITY.urlSchemes.every((scheme) => schemes.has(scheme));
+  const externalResources = off || (set.externalResources ?? DEFAULT_SECURITY.externalResources);
   return {
     forbidsElement: (tag) => elements.has(tag),
     forbidsAttribute: (name) =>
       names.has(name) || prefixes.some((prefix) => name.startsWith(prefix)),
-    limitsAttributes: attributes.length > 0 || schemes !== undefined,
+    limitsAttributes: attributes.length > 0 || schemes !== undefined || !externalResources,
     schemes,
     customSchemes: schemes === undefined || isDefault ? undefined : [...schemes].sort(),
-    externalResources: off || (set.externalResources ?? DEFAULT_SECURITY.externalResources),
+    externalResources,
     formulas: off || (set.formulas ?? DEFAULT_SECURITY.formulas),
   };
 };

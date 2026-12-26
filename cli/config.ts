@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type {
   CheckOptions,
   JsonSchema,
@@ -10,19 +10,19 @@ import type {
   SecurityRules,
 } from "../src/index.ts";
 
-/** The name of the configuration file the CLI and the language server read. */
+/** Name of the configuration file read by the CLI and language server. */
 export const CONFIG_FILE = "loominate.config.json";
 
 /**
- * A view type: the templates, the data schema, and the output format they share. Without a
- * schema, the templates read any name from the data.
+ * A view configuration: templates, optional data schema, and output format.
+ * Without a schema, templates are checked and rendered without field or type validation.
  */
 export type ViewConfig = {
   readonly files: readonly string[];
   readonly schema?: string;
   readonly format?: string;
   readonly requiredComponents?: readonly string[];
-  /** Files that define components the templates of this view can place. */
+  /** Files defining shared components available to templates in this view. */
   readonly shared?: readonly string[];
 };
 
@@ -30,21 +30,23 @@ export type Config = {
   readonly common?: readonly string[];
   readonly platformComponents?: Readonly<Record<string, PlatformComponent>>;
   readonly messageKeys?: readonly string[];
-  /** A JSON file of messages by key, in any one language. */
+  /** Path to a JSON file of localized messages in a single reference language. */
   readonly messages?: string;
-  /** The rules of the HTML format. `false` turns every rule off. */
+  /** Security rules for HTML output and table formats. `false` disables all rules. */
   readonly security?: SecurityRules | false;
-  /** Rules to turn off, by their diagnostic code. */
+  /** Diagnostic rules to disable by code. */
   readonly disable?: readonly OptionalRule[];
   readonly views: readonly ViewConfig[];
 };
 
-/** A view type with its paths resolved against the directory of the configuration file. */
+/** A view with paths resolved against the configuration file's directory. */
 export type ResolvedView = {
   readonly files: readonly string[];
-  /** The absolute path of the schema file, if the view has one. */
+  /** Absolute path of the schema file, if configured. */
   readonly schemaPath?: string;
-  /** The absolute paths of the shared files. They are the names of the shared sources. */
+  /** Absolute path of the messages file, if configured. */
+  readonly messagesPath?: string;
+  /** Absolute paths of shared component files. */
   readonly sharedPaths: readonly string[];
   readonly options: CheckOptions;
 };
@@ -54,6 +56,38 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const isStringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
+
+const checkAllowedKeys = (
+  value: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  context: string,
+): void => {
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) {
+      throw new Error(`${context} has unknown property \`${key}\``);
+    }
+  }
+};
+
+const CONFIG_KEYS = new Set([
+  "$schema",
+  "common",
+  "platformComponents",
+  "messageKeys",
+  "messages",
+  "security",
+  "disable",
+  "views",
+]);
+const VIEW_KEYS = new Set(["files", "schema", "format", "requiredComponents", "shared"]);
+const SECURITY_KEYS = new Set([
+  "forbiddenElements",
+  "forbiddenAttributes",
+  "urlSchemes",
+  "externalResources",
+  "formulas",
+]);
+const PLATFORM_COMPONENT_KEYS = new Set(["props"]);
 
 const optionalStrings = (value: unknown, name: string): readonly string[] | undefined => {
   if (value === undefined) return undefined;
@@ -78,6 +112,7 @@ const parsePlatformComponents = (
       if (!isRecord(definition) || !isStringArray(definition["props"])) {
         throw new Error(`platformComponents.${name} must be an object with a props array`);
       }
+      checkAllowedKeys(definition, PLATFORM_COMPONENT_KEYS, `platformComponents.${name}`);
       return [name, { props: definition["props"] }];
     }),
   );
@@ -86,6 +121,7 @@ const parsePlatformComponents = (
 const parseSecurity = (value: unknown): SecurityRules | false | undefined => {
   if (value === undefined || value === false) return value;
   if (!isRecord(value)) throw new Error("security must be false or an object");
+  checkAllowedKeys(value, SECURITY_KEYS, "security");
   const { urlSchemes, externalResources, formulas } = value;
   if (externalResources !== undefined && typeof externalResources !== "boolean") {
     throw new Error("security.externalResources must be true or false");
@@ -128,7 +164,7 @@ const parseDisable = (value: unknown): readonly OptionalRule[] | undefined => {
   if (rules === undefined) return undefined;
   const known = rules.filter(isOptionalRule);
   if (known.length !== rules.length) {
-    throw new Error(`disable accepts only ${OPTIONAL_RULES.join(", ")}`);
+    throw new Error(`disable contains an unsupported rule; allowed: ${OPTIONAL_RULES.join(", ")}`);
   }
   return known;
 };
@@ -136,6 +172,7 @@ const parseDisable = (value: unknown): readonly OptionalRule[] | undefined => {
 const parseView = (value: unknown, index: number): ViewConfig => {
   const name = `views[${index}]`;
   if (!isRecord(value)) throw new Error(`${name} must be an object`);
+  checkAllowedKeys(value, VIEW_KEYS, name);
   const { files, schema, format } = value;
   if (!isStringArray(files)) throw new Error(`${name}.files must be an array of strings`);
   if (schema !== undefined && typeof schema !== "string") {
@@ -156,6 +193,7 @@ const parseView = (value: unknown, index: number): ViewConfig => {
 /** Validates the parsed JSON of a configuration file. */
 export const parseConfig = (value: unknown): Config => {
   if (!isRecord(value)) throw new Error("the configuration must be an object");
+  checkAllowedKeys(value, CONFIG_KEYS, "configuration");
   const { views } = value;
   if (!Array.isArray(views)) throw new Error("views must be an array");
   return {
@@ -189,40 +227,42 @@ export const readSchema = async (path: string): Promise<JsonSchema> => {
 
 const PLURAL_FORMS = ["zero", "one", "two", "few", "many", "other"];
 
-/** Validates one message: a string, or an object with a string for each form of a count. */
+/** Validates one message: either a plain string or a plural forms object. */
 const parseMessage = (path: string, key: string, message: unknown): Message => {
   if (typeof message === "string") return message;
   if (!isRecord(message)) {
-    throw new Error(`${path}: message ${key} must be a string or an object of forms`);
+    throw new Error(`${path}: message \`${key}\` must be a string or a plural forms object`);
   }
   const forms = Object.entries(message).map(([form, text]): [string, string] => {
-    if (!PLURAL_FORMS.includes(form) || typeof text !== "string") {
+    if (!PLURAL_FORMS.includes(form)) {
       throw new Error(
-        `${path}: message ${key} has the form ${form}; a form is one of ${PLURAL_FORMS.join(", ")} and its value is a string`,
+        `${path}: message \`${key}\` has unknown plural form \`${form}\` (expected one of ${PLURAL_FORMS.join(", ")})`,
       );
+    }
+    if (typeof text !== "string") {
+      throw new Error(`${path}: message \`${key}\` form \`${form}\` must be a string`);
     }
     return [form, text];
   });
   if (!forms.some(([form]) => form === "other")) {
-    throw new Error(`${path}: message ${key} must have the form other`);
+    throw new Error(`${path}: plural message \`${key}\` is missing the required \`other\` form`);
   }
   return Object.fromEntries(forms);
 };
 
 /**
- * Reads a JSON file of messages: an object whose values are strings, or objects of forms for
- * messages that depend on a count.
+ * Reads a JSON file of localized messages (strings or plural forms objects).
  */
 export const readMessages = async (path: string): Promise<Messages> => {
   const messages = await readJson(path);
   if (!isRecord(messages)) throw new Error(`${path} must contain an object of messages`);
-  // `Object.fromEntries` defines own properties, so a key such as `__proto__` stays a key.
+  // `Object.fromEntries` defines own properties, so keys such as `__proto__` stay keys.
   return Object.fromEntries(
     Object.entries(messages).map(([key, message]) => [key, parseMessage(path, key, message)]),
   );
 };
 
-/** Reads shared files into sources named by their absolute paths. `undefined` when there are none. */
+/** Reads shared files into sources keyed by their absolute paths, or `undefined` when empty. */
 export const readShared = async (
   paths: readonly string[],
 ): Promise<Readonly<Record<string, string>> | undefined> => {
@@ -231,19 +271,75 @@ export const readShared = async (
   return Object.fromEntries(paths.map((path, i) => [path, sources[i] ?? ""]));
 };
 
+const isWithin = (base: string, target: string): boolean => {
+  const rel = relative(base, target);
+  return rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel);
+};
+
+/** Resolves the real path of `target` or its nearest existing ancestor (for not-yet-created files). */
+const realNearestAncestor = async (target: string): Promise<string | undefined> => {
+  let current = target;
+  for (;;) {
+    try {
+      return await realpath(current);
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return undefined;
+      current = parent;
+    }
+  }
+};
+
+/** Resolves a path from `loominate.config.json` and rejects paths escaping the config directory (including symlinks). */
+const resolveWithin = async (
+  base: string,
+  realBase: string,
+  file: string,
+  field: string,
+): Promise<string> => {
+  if (isAbsolute(file)) {
+    throw new Error(`${field} path \`${file}\` must be relative to the configuration directory`);
+  }
+  const resolved = resolve(base, file);
+  if (!isWithin(base, resolved)) {
+    throw new Error(`${field} path \`${file}\` must stay within the configuration directory`);
+  }
+  const realTarget = await realNearestAncestor(resolved);
+  if (realTarget !== undefined && !isWithin(realBase, realTarget)) {
+    throw new Error(
+      `${field} path \`${file}\` resolves outside the configuration directory via symlink`,
+    );
+  }
+  return resolved;
+};
+
 /** Reads a configuration file and resolves the views it lists. */
 export const loadConfig = async (path: string): Promise<readonly ResolvedView[]> => {
   const config = parseConfig(await readJson(path));
-  const base = dirname(path);
-  const messages =
-    config.messages === undefined ? undefined : await readMessages(resolve(base, config.messages));
+  const base = resolve(dirname(path));
+  const realBase = await realpath(base).catch(() => base);
+  const messagesPath =
+    config.messages === undefined
+      ? undefined
+      : await resolveWithin(base, realBase, config.messages, "messages");
+  const messages = messagesPath === undefined ? undefined : await readMessages(messagesPath);
   return Promise.all(
-    config.views.map(async (view) => {
-      const sharedPaths = (view.shared ?? []).map((file) => resolve(base, file));
-      const schemaPath = view.schema === undefined ? undefined : resolve(base, view.schema);
+    config.views.map(async (view, i) => {
+      const prefix = `views[${i}]`;
+      const files = await Promise.all(
+        view.files.map((file) => resolveWithin(base, realBase, file, `${prefix}.files`)),
+      );
+      const sharedPaths = await Promise.all(
+        (view.shared ?? []).map((file) => resolveWithin(base, realBase, file, `${prefix}.shared`)),
+      );
+      const schemaPath =
+        view.schema === undefined
+          ? undefined
+          : await resolveWithin(base, realBase, view.schema, `${prefix}.schema`);
       return {
-        files: view.files.map((file) => resolve(base, file)),
+        files,
         schemaPath,
+        messagesPath,
         sharedPaths,
         options: {
           schema: schemaPath === undefined ? undefined : await readSchema(schemaPath),

@@ -1,5 +1,5 @@
 import type { Literal } from "./ast.ts";
-import { RenderLimitError } from "./limits.ts";
+import { mulBound, RenderLimitError, stringOps } from "./limits.ts";
 import { shapeOf } from "./json.ts";
 import { messageText, type Messages } from "./message.ts";
 import { ownValue } from "./own.ts";
@@ -24,8 +24,8 @@ export type FilterContext = {
   /** Localized messages looked up by key. */
   readonly messages: Messages;
   /**
-   * Names the form of a message for a count: `zero`, `one`, `two`, `few`, `many`, or `other`.
-   * It must give the same form for the same count. Without it, 0 is `zero` and 1 is `one`.
+   * Returns the CLDR plural category for a count (`zero`, `one`, `two`, `few`, `many`, or `other`).
+   * Must be deterministic. Defaults to `zero` for 0, `one` for 1, and `other` otherwise.
    */
   readonly plural: (count: number) => string;
 };
@@ -44,8 +44,8 @@ export type FilterDefinition = {
   /** `true` if work scales with list length; adds list length to the operation count. */
   readonly perItem: boolean;
   /**
-   * The number of items a `perItem` filter goes through for a list of `length` items. Without
-   * it, the filter goes through every item.
+   * Number of items a `perItem` filter iterates over for a list of `length` items.
+   * Defaults to `length`.
    */
   readonly visits?: (length: number, args: readonly Literal[]) => number;
 };
@@ -91,7 +91,7 @@ const stringFilter = (fn: (value: string) => string): FilterDefinition => ({
   perItem: false,
 });
 
-/** The count an argument gives. A template checked without a schema may pass any literal. */
+/** Extracts a non-negative integer count from a filter argument (schemaless templates may pass any literal). */
 const countOf = (arg: Literal | undefined): number =>
   typeof arg === "number" && arg > 0 ? Math.floor(arg) : 0;
 
@@ -124,9 +124,77 @@ const listFilter = (
 
 const pad = (value: number, width: number): string => String(value).padStart(width, "0");
 
-/** The dates and date-times the `date` filter reads. Any other text is output as it is. */
+/** ISO 8601 date and date-time pattern accepted by the `date` filter. */
 export const DATE_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/;
+
+const daysInMonth = (year: number, month: number): number => {
+  if (month === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  }
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+};
+
+const isValidCalendarDate = (year: number, month: number, day: number): boolean =>
+  month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
+
+const isValidTimeAndZone = (
+  hour: number,
+  minute: number,
+  second: number,
+  zone: string,
+): boolean => {
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  if (zone === "Z") return true;
+  const offH = Number(zone.slice(1, 3));
+  const offM = Number(zone.slice(4, 6));
+  return offH <= 23 && offM <= 59;
+};
+
+/** Returns true if `value` is a valid ISO 8601 `date` or `date-time` string for `format`. */
+export const isDateValue = (value: string, format: "date" | "date-time"): boolean => {
+  const match = DATE_PATTERN.exec(value);
+  if (match === null) return false;
+  const [, y, mo, d, h, mi, sec, zone] = match;
+  if (format === "date" && zone !== undefined) return false;
+  if (format === "date-time" && zone === undefined) return false;
+  if (!isValidCalendarDate(Number(y), Number(mo), Number(d))) return false;
+  return zone === undefined || isValidTimeAndZone(Number(h), Number(mi), Number(sec ?? "0"), zone);
+};
+
+/** Counts Unicode code points without allocating an intermediate array. */
+const codePointLength = (input: string): number => {
+  let count = 0;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < input.length) {
+      const next = input.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
+    count++;
+  }
+  return count;
+};
+
+/** Truncates `input` to at most `n` Unicode code points, scanning linearly without allocating an array. */
+const truncateCodePoints = (input: string, n: number): string => {
+  let count = 0;
+  for (let i = 0; i < input.length;) {
+    if (count === n) return `${input.slice(0, i)}…`;
+    const code = input.charCodeAt(i);
+    const step =
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < input.length &&
+      input.charCodeAt(i + 1) >= 0xdc00 &&
+      input.charCodeAt(i + 1) <= 0xdfff
+        ? 2
+        : 1;
+    i += step;
+    count++;
+  }
+  return input;
+};
 
 /**
  * Format an ISO 8601 date (`2026-12-01`) or date-time (`2026-12-01T10:00:00+09:00`) using the format string.
@@ -141,22 +209,29 @@ const formatDate = (value: string, format: string, timeZoneOffset: number): stri
   let day = Number(d);
   let hour = Number(h ?? "0");
   let minute = Number(mi ?? "0");
+  const second = Number(sec ?? "0");
+  if (!isValidCalendarDate(year, month, day)) return value;
   if (zone !== undefined) {
+    if (!isValidTimeAndZone(hour, minute, second, zone)) return value;
     const zoneOffset =
       zone === "Z"
         ? 0
         : (zone.startsWith("-") ? -1 : 1) *
           (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4, 6)));
-    const utc = Date.UTC(year, month - 1, day, hour, minute, Number(sec ?? "0"));
-    const local = new Date(utc + (timeZoneOffset - zoneOffset) * 60_000);
+    // Use `setUTCFullYear` so years 0000..0099 are not mapped to 1900..1999 by `Date.UTC`.
+    const base = new Date(0);
+    base.setUTCFullYear(year, month - 1, day);
+    base.setUTCHours(hour, minute, second, 0);
+    const local = new Date(base.getTime() + (timeZoneOffset - zoneOffset) * 60_000);
     year = local.getUTCFullYear();
     month = local.getUTCMonth() + 1;
     day = local.getUTCDate();
     hour = local.getUTCHours();
     minute = local.getUTCMinutes();
   }
+  const yearText = year < 0 ? `-${pad(-year, 4)}` : pad(year, 4);
   const tokens: Readonly<Record<string, string>> = {
-    YYYY: String(year),
+    YYYY: yearText,
     MM: pad(month, 2),
     M: String(month),
     DD: pad(day, 2),
@@ -191,10 +266,9 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
           ? fail("argument must be a single non-negative integer")
           : ok(STRING),
     run: (input, args) => {
-      const n = args[0];
-      if (typeof input !== "string" || typeof n !== "number") return input;
-      const chars = Array.from(input);
-      return chars.length <= n ? input : `${chars.slice(0, n).join("")}…`;
+      const arg = args[0];
+      if (typeof input !== "string" || typeof arg !== "number") return input;
+      return truncateCodePoints(input, countOf(arg));
     },
     perItem: false,
   },
@@ -206,11 +280,7 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
           ? fail("takes no arguments")
           : ok(NUMBER),
     run: (input) =>
-      Array.isArray(input)
-        ? input.length
-        : typeof input === "string"
-          ? Array.from(input).length
-          : 0,
+      Array.isArray(input) ? input.length : typeof input === "string" ? codePointLength(input) : 0,
     perItem: false,
   },
   first: {
@@ -241,7 +311,7 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
       const [position] = args;
       return args.length === 1 && isNonNegativeInteger(position) && position >= 1
         ? ok(input.schema.items, true)
-        : fail("takes the position of the item as a whole number from 1, like `nth(3)`");
+        : fail("argument must be a 1-based positive integer, like `nth(3)`");
     },
     run: (input, args) => {
       const [position] = args;
@@ -305,6 +375,8 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
         ? undefined
         : `property \`${String(field)}\` has type ${kind}; compare it with a ${kind} value`;
     },
+    (length, args) =>
+      mulBound(length, 1 + (typeof args[1] === "string" ? stringOps(args[1].length) : 0)),
   ),
   join: {
     check: (input, args) => {
@@ -321,7 +393,7 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
     },
     run: (input, args, context) => {
       if (!Array.isArray(input)) return input;
-      // An item that is not a string or a number is written as nothing, as in an output.
+      // Non-string/non-number items produce an empty string, matching text output.
       const items = input.map((item) =>
         typeof item === "string" || typeof item === "number" ? String(item) : "",
       );
@@ -373,9 +445,9 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
       input.kind !== "string"
         ? fail("can only be applied to a message key string")
         : args.length > 0
-          ? fail("takes values by name only, like `t(count=cart.count)`")
+          ? fail("accepts only named arguments, like `t(count=cart.count)`")
           : ok(STRING),
-    // Without a count, a message that depends on one gives its `other` form.
+    // Without a count, a plural message falls back to its `other` form.
     run: (input, _, context) =>
       typeof input === "string"
         ? (messageText(ownValue(context.messages, input), undefined, context.plural) ?? input)
@@ -384,7 +456,7 @@ export const BUILTIN_FILTERS: Readonly<Record<string, FilterDefinition>> = {
   },
 };
 
-/** The number of items a filter goes through for a list of `length` items. */
+/** Number of items a filter iterates over for a list of `length` items. */
 export const visitsOf = (
   filter: FilterDefinition | undefined,
   length: number,

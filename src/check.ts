@@ -43,6 +43,7 @@ import {
   createTypeKey,
   describe,
   extendDescribed,
+  isFragmentUrl,
   isHtml,
   isUri,
   linkSchema,
@@ -74,49 +75,63 @@ export type CheckOptions = {
   /** Message keys. When provided, keys passed to the `t` filter are validated against this list. */
   readonly messageKeys?: readonly string[];
   /**
-   * Messages by key, in any one language. When provided, their keys are known to `t` as well, and
-   * the values passed to `t` are validated against the `{name}` placeholders of the message. A
-   * message that depends on a count is an object of forms, and takes the count as `count`.
+   * Localized messages keyed by message ID in a single reference language. When provided, `t`
+   * validates message keys and named placeholder arguments. Plural messages use a `PluralMessage`
+   * object and require a numeric `count` argument.
    */
   readonly messages?: Messages;
   /** Limits enforced during checking. Omitted limits fall back to defaults. */
   readonly limits?: Partial<Pick<Limits, "ops" | "depth" | "nodes">>;
-  /** The name of the output format. Defaults to `"html"`. */
+  /** Output format name. Defaults to `"html"`. */
   readonly format?: string;
-  /** Formats the platform registers, in addition to the built-in ones. */
+  /** Additional output formats registered by the platform. */
   readonly formats?: Readonly<Record<string, OutputFormat>>;
   /**
    * Shared sources by name, each defining components that templates can place. `checkTemplate`
-   * and `compileTemplate` add the components a template reaches; `check` expects them in `nodes`.
+   * and `compileTemplate` add reachable components automatically; `check` expects them in `nodes`.
    */
   readonly shared?: SharedSources;
   /**
-   * The rules of the HTML format that limit what a template can write: forbidden elements and
-   * attributes, URL schemes, and external resources. Omitted rules keep their defaults
-   * (`DEFAULT_SECURITY`); `false` turns every rule off, for templates the platform trusts.
+   * Security rules for HTML output and table formats (such as CSV formula protection). Omitted
+   * rules keep their defaults (`DEFAULT_SECURITY`); `false` disables all rules for trusted
+   * templates.
    */
   readonly security?: SecurityRules | false;
-  /** Rules to turn off, by their diagnostic code. */
+  /** Diagnostic codes to disable. */
   readonly disable?: readonly OptionalRule[];
 };
 
 /**
- * Receives what the checker learns about references while it checks. Editors use it for
+ * Receives what the checker learns about references while checking. Editors use it for
  * completion and hover. The same reference may be reported more than once.
  */
 export type CheckObserver = {
-  /** A reference that resolved, with the type at each of its segments. */
+  /** A resolved reference with the schema at each segment. */
   readonly path?: (loc: Loc, segments: readonly string[], types: readonly JsonSchema[]) => void;
-  /** A name that did not resolve, with the names available in its place and their types. */
+  /** An unresolved name with the available candidates and their schemas. */
   readonly unknown?: (loc: Loc, name: string, candidates: ReadonlyMap<string, JsonSchema>) => void;
 };
 
-/** Output position. Each position permits a different set of types. */
 /**
- * `attr` and `url` accept null, which omits the attribute, and `attr` accepts booleans.
- * `platform` is a prop of a platform component, which accepts only strings and numbers.
+ * Output position controlling which types are valid:
+ * - `attr`, `url`, and `url-list` accept null (omitting the attribute); `attr` also accepts booleans.
+ * - `plain-text` is text inside HTML contexts that cannot receive raw HTML (`textarea`, `title`, `svg`, `math`).
+ * - `platform` is a prop of a platform component (strings and numbers only, no raw HTML).
  */
-type Position = "test" | "text" | "attr" | "url" | "list" | "prop" | "data" | "platform";
+type Position =
+  | "test"
+  | "text"
+  | "plain-text"
+  | "attr"
+  | "url"
+  | "url-list"
+  | "list"
+  | "prop"
+  | "data"
+  | "platform";
+
+/** HTML container context restricting raw HTML (`contentMediaType: "text/html"`) and child elements. */
+type HtmlContext = "normal" | "foreign" | "rcdata";
 
 /** Expression type paired with the key used for null narrowing. */
 type Resolved = Described & { readonly key: string };
@@ -135,6 +150,8 @@ type Scope = ReadonlyMap<string, Binding>;
 type StackEntry = {
   readonly name: string;
   readonly props: ReadonlyMap<string, TypedValue>;
+  /** HTML context under which this stack frame was entered. */
+  readonly htmlContext: HtmlContext;
   /** True when checking an unplaced component body with unknown prop types. */
   readonly unplaced?: boolean;
 };
@@ -152,6 +169,7 @@ type Guards = ReadonlySet<string>;
 const RESOURCE_ATTRIBUTES = new Set([
   "src",
   "srcset",
+  "imagesrcset",
   "poster",
   "data",
   "action",
@@ -165,9 +183,43 @@ const RESOURCE_ATTRIBUTES = new Set([
   "attributionsrc",
 ]);
 const LINK_ELEMENTS = new Set(["a", "area"]);
+/** HTML5 RCDATA and RAWTEXT/PLAINTEXT elements that only hold text and never parse child elements. */
+const RCDATA_ELEMENTS = new Set([
+  "textarea",
+  "title",
+  "iframe",
+  "xmp",
+  "noembed",
+  "noframes",
+  "plaintext",
+]);
+/** HTML5 foreign-content roots and RAWTEXT fallback containers where raw HTML / platform components are disallowed. */
+const FOREIGN_ROOT_ELEMENTS = new Set(["svg", "math", "noscript"]);
+const RESTRICTED_HTML_LIST =
+  "<textarea>, <title>, <svg>, <math>, <noscript>, <iframe>, <xmp>, <noembed>, <noframes>, or <plaintext>";
+const TEXT_ONLY_HTML_LIST =
+  "<textarea>, <title>, <iframe>, <xmp>, <noembed>, <noframes>, or <plaintext>";
 const isResourceAttribute = (tag: string, name: string): boolean =>
   RESOURCE_ATTRIBUTES.has(name) ||
   ((name === "href" || name === "xlink:href") && !LINK_ELEMENTS.has(tag));
+
+/** Strips internal disambiguation suffixes on the leading binding (`name#0` -> `name`) before formatting diagnostics. */
+const displayKey = (key: string): string => key.replace(/^([^.#|\s]+)#\d+/, "$1");
+
+/** Combines two HTML contexts, keeping the stricter restriction (`rcdata` > `foreign` > `normal`). */
+const stricterHtmlContext = (a: HtmlContext, b: HtmlContext): HtmlContext =>
+  a === "rcdata" || b === "rcdata"
+    ? "rcdata"
+    : a === "foreign" || b === "foreign"
+      ? "foreign"
+      : "normal";
+
+const childHtmlContext = (tag: string, current: HtmlContext): HtmlContext =>
+  RCDATA_ELEMENTS.has(tag)
+    ? "rcdata"
+    : FOREIGN_ROOT_ELEMENTS.has(tag)
+      ? stricterHtmlContext(current, "foreign")
+      : current;
 
 /**
  * True for a value that is always null, such as a prop left at a `null` default, inside a
@@ -203,6 +255,7 @@ export const checkAndCompile = (
   nodes: readonly Node[],
   options: CheckOptions,
   observer?: CheckObserver,
+  compileProgram = true,
 ): { readonly diagnostics: Diagnostic[]; readonly program?: Program } => {
   const diagnostics: Diagnostic[] = [];
   const report = (code: string, message: string, loc: Loc, suggestion?: Suggestion): void => {
@@ -271,12 +324,11 @@ export const checkAndCompile = (
     rootProps = linkedSchema.properties ?? {};
   }
   /**
-   * The binding of a name. Without a schema, a name no scope defines is a field of the data
-   * whose type is not known, in a component as well.
+   * Resolves a name in scope. Without a schema, names not defined in the template resolve to
+   * unknown data fields, including inside component bodies.
    */
   const lookup = (scope: Scope, name: string): Binding | undefined =>
-    scope.get(name) ??
-    (rootSchema === undefined ? { id: name, schema: { description: "unknown" } } : undefined);
+    scope.get(name) ?? (rootSchema === undefined ? { id: name, schema: {} } : undefined);
   const rootScope = new Map<string, Binding>();
   for (const [name, schema] of Object.entries(rootProps)) rootScope.set(name, { id: name, schema });
   const commonScope = new Map<string, Binding>();
@@ -321,7 +373,7 @@ export const checkAndCompile = (
       if (node.depth !== undefined) {
         report(
           "component/recursive-slot",
-          `${node.name} places itself, so it cannot output content with \`=slot\`; wrap it in another component that takes the content`,
+          `${node.name} is recursive, so it cannot output content with \`=slot\`; wrap it in another component that takes the content`,
           node.loc,
         );
       }
@@ -330,9 +382,83 @@ export const checkAndCompile = (
       definedComponents.has(node.name) ||
       ownValue(options.platformComponents, node.name) !== undefined
     ) {
-      report("component/duplicate", `duplicate component ${node.name}`, node.loc);
+      report("component/duplicate", `duplicate component \`${node.name}\``, node.loc);
     }
     definedComponents.set(node.name, node);
+  }
+  /**
+   * Precomputes the strictest HTML context in which `=slot` appears inside each component body
+   * using a single-pass reverse-edge graph and worklist propagation on the 3-level lattice
+   * (`normal < foreign < rcdata`), guaranteeing O(V + E) time and zero cross-component recursion.
+   */
+  const slotHtmlContexts = new Map<string, HtmlContext>();
+  if (isHtmlFormat) {
+    const reverseDeps = new Map<string, Set<string>>();
+    for (const name of definedComponents.keys()) slotHtmlContexts.set(name, "normal");
+    const addReverseDep = (callee: string, caller: string): void => {
+      let callers = reverseDeps.get(callee);
+      if (callers === undefined) {
+        callers = new Set();
+        reverseDeps.set(callee, callers);
+      }
+      callers.add(caller);
+    };
+    const scanSlot = (
+      owner: string,
+      list: readonly Node[],
+      ctx: HtmlContext,
+      enclosing: readonly string[],
+    ): HtmlContext => {
+      let result: HtmlContext = "normal";
+      for (const n of list) {
+        if (n.kind === "output" && isSlotOutput(n)) {
+          result = stricterHtmlContext(result, ctx);
+          for (const callee of enclosing) addReverseDep(callee, owner);
+        } else if (n.kind === "element") {
+          if (isComponentTag(n.tag)) {
+            if (n.children.length > 0) {
+              const nextEnclosing = definedComponents.has(n.tag)
+                ? [...enclosing, n.tag]
+                : enclosing;
+              result = stricterHtmlContext(result, scanSlot(owner, n.children, ctx, nextEnclosing));
+            }
+          } else {
+            const nextCtx = childHtmlContext(n.tag.toLowerCase(), ctx);
+            result = stricterHtmlContext(result, scanSlot(owner, n.children, nextCtx, enclosing));
+          }
+        } else if (n.kind === "if") {
+          result = stricterHtmlContext(result, scanSlot(owner, n.consequent, ctx, enclosing));
+          result = stricterHtmlContext(result, scanSlot(owner, n.alternate, ctx, enclosing));
+        } else if (n.kind === "each") {
+          if (n.item !== SLOT) {
+            result = stricterHtmlContext(result, scanSlot(owner, n.body, ctx, enclosing));
+          }
+          result = stricterHtmlContext(result, scanSlot(owner, n.alternate, ctx, enclosing));
+        }
+      }
+      return result;
+    };
+    const queue: string[] = [];
+    for (const [name, definition] of definedComponents) {
+      const direct = scanSlot(name, definition.body, "normal", []);
+      if (direct !== "normal") {
+        slotHtmlContexts.set(name, direct);
+        queue.push(name);
+      }
+    }
+    for (let i = 0; i < queue.length; i++) {
+      const callee = queue[i];
+      if (callee === undefined) continue;
+      const calleeCtx = slotHtmlContexts.get(callee) ?? "normal";
+      for (const caller of reverseDeps.get(callee) ?? []) {
+        const prev = slotHtmlContexts.get(caller) ?? "normal";
+        const next = stricterHtmlContext(prev, calleeCtx);
+        if (next !== prev) {
+          slotHtmlContexts.set(caller, next);
+          queue.push(caller);
+        }
+      }
+    }
   }
   const limits: Limits = { ...DEFAULT_LIMITS, ...options.limits };
   const used = new Set<string>();
@@ -365,13 +491,13 @@ export const checkAndCompile = (
   const bodyCost = createExpansion(definedComponents, costOf);
   const sizeOf = (definition: Extract<Node, { kind: "component" }>): number =>
     definition.props.length + bodyCost.ofComponent(definition.name);
-  // Outside components, the content written out at each `=slot` is work the template itself does
-  // not show, so it counts toward the same limit as the component bodies.
+  // Outside components, slot content expanded at each `=slot` is hidden work not visible at the
+  // call site, so it counts toward the same limit as component bodies.
   instantiated = bodyCost.ofList(nodes) - createExpansion(new Map(), costOf).ofList(nodes);
   if (!(instantiated <= limits.ops)) {
     report(
       "limit/ops",
-      `writing out the content passed to components exceeds the limit of ${limits.ops}; pass less content or output it in fewer places`,
+      `expanding component slot content exceeds the limit of ${limits.ops}; pass less content or output it in fewer places`,
       { line: 1, column: 1 },
     );
     instantiationReported = true;
@@ -423,21 +549,23 @@ export const checkAndCompile = (
     // Skip unknown types to avoid cascading errors from an earlier diagnostic.
     if (current.kind === "unknown") return;
     const { key } = current;
-    const label = key === "" ? "this expression" : `\`${key}\``;
+    const shown = displayKey(key);
+    const label = shown === "" ? "this expression" : `\`${shown}\``;
     if (
       position !== "test" &&
       position !== "prop" &&
       position !== "data" &&
       position !== "attr" &&
       position !== "url" &&
+      position !== "url-list" &&
       current.nullable &&
       !guards.has(key)
     ) {
       report(
         "type/nullable",
-        key === ""
+        shown === ""
           ? "this expression may be null; check it with `if` or provide a fallback with `??`"
-          : `${label} may be null; write \`if ${key} { =${key} }\` or \`=${key} ?? "..."\``,
+          : `${label} may be null; write \`if ${shown} { =${shown} }\` or \`=${shown} ?? "..."\``,
         loc,
       );
     }
@@ -456,6 +584,7 @@ export const checkAndCompile = (
         }
         break;
       case "url":
+      case "url-list":
         if (current.kind === "null") break;
         if (!(current.kind === "string" && isUri(current.schema))) {
           report(
@@ -463,9 +592,16 @@ export const checkAndCompile = (
             `URL attributes only accept fields with \`format: "uri"\` (${label})`,
             loc,
           );
+        } else if (position === "url-list" && isFragmentUrl(current.schema)) {
+          report(
+            "type/url-required",
+            `multi-URL attributes cannot accept interpolated \`#...\` strings (${label}); pass a field with \`format: "uri"\``,
+            loc,
+          );
         }
         break;
       case "text":
+      case "plain-text":
       case "platform":
         if (current.kind !== "string" && current.kind !== "number") {
           report("type/not-printable", `${label} is ${current.kind} and cannot be printed`, loc);
@@ -473,6 +609,12 @@ export const checkAndCompile = (
           report(
             "type/html-in-attribute",
             `${label} is HTML and cannot be printed in an attribute`,
+            loc,
+          );
+        } else if (position === "plain-text" && isHtml(current.schema)) {
+          report(
+            "type/html-context",
+            `${label} is HTML and cannot be output inside ${RESTRICTED_HTML_LIST}`,
             loc,
           );
         }
@@ -546,13 +688,19 @@ export const checkAndCompile = (
         const right = resolve(expr.right, scope, rightGuards, "test");
         if (COMPARE_OPS.has(expr.op)) {
           for (const side of [left, right]) {
-            if (side === undefined || side.kind === "unknown") continue;
+            if (
+              side === undefined ||
+              side.kind === "unknown" ||
+              isUnreached(side, side.key, guards)
+            )
+              continue;
+            const shown = displayKey(side.key);
             if (side.kind !== "number") {
               report("type/not-number", `\`${expr.op}\` can only compare numbers`, expr.loc);
             } else if (side.nullable && !guards.has(side.key)) {
               report(
                 "type/nullable",
-                `${side.key === "" ? "this expression" : `\`${side.key}\``} may be null; check it before comparing`,
+                `${shown === "" ? "this expression" : `\`${shown}\``} may be null; check it before comparing`,
                 expr.loc,
               );
             }
@@ -590,11 +738,12 @@ export const checkAndCompile = (
         // Unknown types come from earlier errors or unplaced component props.
         if (input === undefined || input.kind === "unknown") return undefined;
         if (isUnreached(input, input.key, guards)) return undefined;
-        // `json` writes null as `null`.
+        // `json` serializes null as `null`.
         if (input.nullable && !guards.has(input.key) && expr.name !== "json") {
+          const shown = displayKey(input.key);
           report(
             "type/nullable",
-            `\`${input.key}\` may be null; check it before applying a filter`,
+            `${shown === "" ? "this expression" : `\`${shown}\``} may be null; check it before applying a filter`,
             expr.loc,
           );
         }
@@ -603,13 +752,13 @@ export const checkAndCompile = (
         } else if (expr.named !== undefined) {
           report(
             "filter/argument",
-            `\`${expr.name}\` does not take values by name; only \`t\` does, like \`"key" | t(name=value)\``,
+            `\`${expr.name}\` does not accept named arguments; only \`t\` does, like \`"key" | t(name=value)\``,
             expr.loc,
           );
         }
         const result = filter.check(input, expr.args);
         if (!result.ok) {
-          // Without a schema, `json` writes a value by what it holds when the template renders.
+          // Without a schema, `json` serializes values dynamically based on their runtime type.
           if (rootSchema === undefined && expr.name === "json" && expr.args.length === 0) {
             return undefined;
           }
@@ -675,10 +824,11 @@ export const checkAndCompile = (
     /** Code units from the start of the path to the segment being resolved. */
     let written = first.length + 1;
     for (const segment of rest) {
+      const shownKey = displayKey(key);
       if (current.nullable && !guards.has(key)) {
         report(
           "type/nullable",
-          `\`${key}\` may be null; check it with \`if\` before accessing properties`,
+          `\`${shownKey}\` may be null; check it with \`if\` before accessing properties`,
           expr.loc,
         );
       }
@@ -689,7 +839,7 @@ export const checkAndCompile = (
           (segment === "length" || segment === "size" || segment === "count");
         report(
           "type/not-object",
-          `\`${key}\` has no properties${sized ? `; write \`${key} | size\` for its length` : ""}`,
+          `\`${shownKey}\` has no properties${sized ? `; write \`${shownKey} | size\` for its length` : ""}`,
           expr.loc,
         );
         return undefined;
@@ -714,7 +864,7 @@ export const checkAndCompile = (
         ) {
           report(
             "type/variant",
-            `\`${key}.${segment}\` has different types across variants; narrow it with \`if ${key}.type == "..."\``,
+            `\`${shownKey}.${segment}\` has different types across variants; narrow it with a discriminator check like \`if ${shownKey}.type == "..."\``,
             expr.loc,
           );
           return undefined;
@@ -722,7 +872,7 @@ export const checkAndCompile = (
         if (next === undefined && schemas.some((schema) => schema !== undefined)) {
           report(
             "type/variant",
-            `\`${key}.${segment}\` is only present on some variants; narrow it with \`if ${key}.type == "..."\``,
+            `\`${shownKey}.${segment}\` is only present on some variants; narrow it with a discriminator check like \`if ${shownKey}.type == "..."\``,
             expr.loc,
           );
           return undefined;
@@ -738,7 +888,7 @@ export const checkAndCompile = (
         const hint = closestName(segment, candidates);
         report(
           "type/unknown-field",
-          `\`${key}.${segment}\` is not in the schema${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
+          `\`${shownKey}.${segment}\` is not in the schema${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
           expr.loc,
           suggest(expr.loc, written, segment.length, hint),
         );
@@ -770,8 +920,18 @@ export const checkAndCompile = (
       resolve(operand, scope, guards, "prop"),
     );
     const resolved = operands.filter((operand) => operand !== undefined);
-    // Skip unknown types to avoid cascading errors from an earlier diagnostic.
+    // Still validate known branches against the output position (e.g. URL attributes in schemaless mode).
     if (resolved.length !== operands.length || resolved.some((r) => r.kind === "unknown")) {
+      for (const r of resolved) {
+        if (r.kind !== "unknown" && r.kind !== "null") {
+          checkPosition(
+            extendDescribed(r, { nullable: false, key: "" }),
+            position,
+            guards,
+            expr.loc,
+          );
+        }
+      }
       return undefined;
     }
     if (resolved.some((r) => r.kind !== "null" && !SCALAR_KINDS.has(r.kind))) {
@@ -805,28 +965,31 @@ export const checkAndCompile = (
       );
     });
     // Body text emits each operand using its own type, so mixed kinds are allowed there.
-    if (position !== "text" && values.some((v) => v.kind !== first.kind)) {
+    const bodyText = position === "text" || position === "plain-text";
+    if (!bodyText && values.some((v) => v.kind !== first.kind)) {
       report(
         "type/coalesce-kind",
         "`??` operands cannot mix different types except in body text",
         expr.loc,
       );
     }
-    if (position !== "text" && values.some((v) => isHtml(v.schema) !== isHtml(first.schema))) {
+    if (!bodyText && values.some((v) => isHtml(v.schema) !== isHtml(first.schema))) {
       report(
         "type/coalesce-html",
         "`??` operands cannot mix HTML and non-HTML values except in body text",
         expr.loc,
       );
     }
-    // Operands with different formats give a value without a format, which is always safe: a
-    // value passed on is not accepted where a format is required, such as a URL attribute.
-    // Attribute positions check each operand's format in `checkPosition`.
-    const other = values.find(
-      (v) => v.kind === first.kind && v.schema.format !== first.schema.format,
-    );
-    const merged = other === undefined ? undefined : mergeSchemas(first.schema, other.schema);
-    return extendDescribed(merged === undefined ? first : describe(merged), { nullable, key: "" });
+    // Fold all operand schemas together so differing formats (e.g. URI + fragment + plain string)
+    // always degrade to a plain string without a format. Attribute positions also check each operand.
+    let schema = first.schema;
+    for (let i = 1; i < values.length; i++) {
+      const next = values[i];
+      if (next === undefined || next.kind !== first.kind) continue;
+      const merged = mergeSchemas(schema, next.schema);
+      if (merged !== undefined) schema = merged;
+    }
+    return extendDescribed(describe(schema), { nullable, key: "" });
   };
 
   /** Placeholder names of each message that `t` has looked up. */
@@ -853,21 +1016,26 @@ export const checkAndCompile = (
       if (resolved === undefined || resolved.kind === "unknown") continue;
       if (name === "count" && resolved.kind === "string") textCount = loc;
       if (isUnreached(resolved, resolved.key, guards)) continue;
-      const label = resolved.key === "" ? "this value" : `\`${resolved.key}\``;
+      const shown = displayKey(resolved.key);
+      const label = shown === "" ? "this value" : `\`${shown}\``;
       if (resolved.kind !== "string" && resolved.kind !== "number") {
         report(
           "filter/type",
-          `\`t\`: ${label} is ${resolved.kind}; a message takes only strings and numbers`,
+          `\`t\`: ${label} is ${resolved.kind}; message placeholders only accept strings and numbers`,
           loc,
         );
       } else if (resolved.nullable && !guards.has(resolved.key)) {
         report(
           "type/nullable",
-          `${label} may be null; give a fallback, like \`${name}=${resolved.key === "" ? "value" : resolved.key} ?? "..."\``,
+          `${label} may be null; provide a fallback, like \`${name}=${shown === "" ? "value" : shown} ?? "..."\``,
           loc,
         );
       } else if (isHtml(resolved.schema)) {
-        report("filter/type", `\`t\`: ${label} is HTML and cannot be put in a message`, loc);
+        report(
+          "filter/type",
+          `\`t\`: ${label} is HTML and cannot be used as a message placeholder value`,
+          loc,
+        );
       }
     }
     if (expr.input.kind !== "literal") {
@@ -878,7 +1046,8 @@ export const checkAndCompile = (
       );
       return;
     }
-    const key = String(expr.input.value);
+    if (typeof expr.input.value !== "string") return;
+    const key = expr.input.value;
     const message = ownValue(options.messages, key);
     if (message === undefined) {
       const listed = options.messageKeys?.includes(key) === true;
@@ -891,13 +1060,14 @@ export const checkAndCompile = (
         "filter/unknown-message",
         `unknown message key \`${key}\`${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
         expr.loc,
-        // A key is written as it is after the opening quotes: always in a raw string, and
-        // without escapes in any other string.
-        expr.input.raw === true
-          ? suggest(expr.input.loc, RAW_QUOTE.length, key.length, hint)
-          : /["\\{]/.test(key)
-            ? undefined
-            : suggest(expr.input.loc, 1, key.length, hint),
+        // Keys appear verbatim after opening quotes in single-line raw strings and unescaped regular strings.
+        /[\r\n]/.test(key)
+          ? undefined
+          : expr.input.raw === true
+            ? suggest(expr.input.loc, RAW_QUOTE.length, key.length, hint)
+            : /["\\{]/.test(key)
+              ? undefined
+              : suggest(expr.input.loc, 1, key.length, hint),
       );
       return;
     }
@@ -905,18 +1075,18 @@ export const checkAndCompile = (
     if (plural && ownValue(message, "other") === undefined) {
       report(
         "filter/message-form",
-        `the message \`${key}\` has forms for a count but no \`other\` form, which every count without a form of its own uses`,
+        `plural message \`${key}\` is missing the required \`other\` fallback form`,
         expr.loc,
       );
     }
     if (plural && textCount !== undefined) {
       report(
         "filter/type",
-        `\`t\`: \`count\` chooses the form of the message \`${key}\`, so it must be a number`,
+        `\`t\`: \`count\` selects the plural form of \`${key}\` and must be a number`,
         textCount,
       );
     }
-    // A message with forms needs the count even when no form shows it.
+    // Plural messages require `count` even when no form contains a `{count}` placeholder.
     const names = placeholders.get(key) ?? [
       ...new Set([...messagePlaceholders(message), ...(plural ? ["count"] : [])]),
     ];
@@ -926,7 +1096,7 @@ export const checkAndCompile = (
       const hint = closestName(name, names);
       report(
         "filter/unknown-placeholder",
-        `the message \`${key}\` has no \`{${name}}\`${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
+        `message \`${key}\` has no \`{${name}}\` placeholder${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
         loc,
         suggest(loc, 0, name.length, hint),
       );
@@ -936,17 +1106,17 @@ export const checkAndCompile = (
       report(
         "filter/missing-placeholder",
         plural && name === "count"
-          ? `the message \`${key}\` has a form for each count, so it needs the count; write \`"${key}" | t(count=...)\``
-          : `the message \`${key}\` needs a value for \`{${name}}\`; write \`"${key}" | t(${name}=...)\``,
+          ? `plural message \`${key}\` requires a \`count\` argument; write \`"${key}" | t(count=...)\``
+          : `message \`${key}\` requires a value for \`{${name}}\`; write \`"${key}" | t(${name}=...)\``,
         expr.loc,
       );
     }
   };
 
   /**
-   * Resolves the type of a string with embedded values. Every embedded value must be a string or
-   * a number that is not null and not HTML. The result is a string; when the text starts with
-   * `#`, it is a URL that refers to a place in the same document.
+   * Resolves the type of a string with embedded values. Embedded values must be non-null strings
+   * or numbers (not HTML). Strings starting with `#` receive `format: "uri"` for single-URL
+   * attributes, but are rejected for multi-URL attributes (`srcset`, `ping`).
    */
   const resolveConcat = (
     expr: Extract<Expr, { kind: "concat" }>,
@@ -957,24 +1127,26 @@ export const checkAndCompile = (
     for (const part of expr.parts) {
       if (part.kind === "literal") continue;
       const value = resolve(part, scope, guards, "prop");
-      if (value === undefined || value.kind === "unknown") continue;
-      const label = value.key === "" ? "this value" : `\`${value.key}\``;
+      if (value === undefined || value.kind === "unknown" || isUnreached(value, value.key, guards))
+        continue;
+      const shown = displayKey(value.key);
+      const label = shown === "" ? "this value" : `\`${shown}\``;
       if (value.kind !== "string" && value.kind !== "number") {
         report(
           "type/embed",
-          `${label} is ${value.kind} and cannot be embedded in a string; only strings and numbers can`,
+          `${label} is ${value.kind} and cannot be embedded in a string; only strings and numbers are allowed`,
           part.loc,
         );
       } else if (value.nullable && !guards.has(value.key)) {
         report(
           "type/nullable",
-          `${label} may be null; give a fallback inside the braces, like \`{${value.key === "" ? "value" : value.key} ?? "..."}\``,
+          `${label} may be null; provide a fallback inside the braces, like \`{${shown === "" ? "value" : shown} ?? "..."}\``,
           part.loc,
         );
       } else if (isHtml(value.schema)) {
         report(
           "type/embed",
-          `${label} is HTML and cannot be embedded in a string; write it on its own as \`=${value.key === "" ? "value" : value.key}\``,
+          `${label} is HTML and cannot be embedded in a string; output it directly as \`=${shown === "" ? "value" : shown}\``,
           part.loc,
         );
       }
@@ -985,6 +1157,14 @@ export const checkAndCompile = (
       schema: concatSchema(expr),
       key: "",
     };
+    if (position === "url-list") {
+      report(
+        "type/url-required",
+        'multi-URL attributes such as `srcset` and `ping` cannot use embedded values; pass a field with `format: "uri"`',
+        expr.loc,
+      );
+      return resolved;
+    }
     if (position === "url" && !isUri(resolved.schema)) {
       report(
         "type/url-required",
@@ -1029,16 +1209,21 @@ export const checkAndCompile = (
     const branches = branchesOf(expr, scope, guards);
     const resolved: { readonly type: Resolved; readonly guards: Guards }[] = [];
     let nullable = false;
+    let hasUnknown = false;
     for (const branch of branches) {
       if (branch.value === undefined) {
         nullable = true;
         continue;
       }
       const type = resolve(branch.value, scope, branch.guards, position);
-      if (type === undefined || type.kind === "unknown") return undefined;
+      if (type === undefined || type.kind === "unknown") {
+        hasUnknown = true;
+        continue;
+      }
       if (type.kind === "null" || (type.nullable && !branch.guards.has(type.key))) nullable = true;
       if (type.kind !== "null") resolved.push({ type, guards: branch.guards });
     }
+    if (hasUnknown) return undefined;
     const first = resolved[0]?.type;
     if (first === undefined) {
       return { kind: "null", nullable: true, schema: { type: "null" }, key: "" };
@@ -1063,24 +1248,36 @@ export const checkAndCompile = (
         return undefined;
       }
     }
-    // Values with different formats give a value without a format, which is always safe: it is
-    // not accepted where a format is required, such as a URL attribute.
-    const other = resolved.find(({ type }) => type.schema.format !== first.schema.format)?.type;
-    const merged = other === undefined ? undefined : mergeSchemas(first.schema, other.schema);
-    return extendDescribed(merged === undefined ? first : describe(merged), { nullable, key: "" });
+    // Fold all branch schemas together so differing formats (e.g. URI + fragment + plain string)
+    // always degrade to a plain string without a format.
+    let schema = first.schema;
+    for (let i = 1; i < resolved.length; i++) {
+      const next = resolved[i]?.type.schema;
+      if (next === undefined) continue;
+      const merged = mergeSchemas(schema, next);
+      if (merged !== undefined) schema = merged;
+    }
+    return extendDescribed(describe(schema), { nullable, key: "" });
   };
 
   /**
    * Checks a value output. When the whole value is an inline `if`, each branch is checked as its own
    * output, so branches may mix types, and a missing `else` outputs nothing.
    */
-  const checkOutput = (expr: Expr, scope: Scope, guards: Guards): void => {
+  const checkOutput = (
+    expr: Expr,
+    scope: Scope,
+    guards: Guards,
+    htmlContext: HtmlContext,
+  ): void => {
     if (expr.kind !== "cond") {
-      resolve(expr, scope, guards, outputPosition);
+      const pos: Position =
+        format.base === "tree" && htmlContext !== "normal" ? "plain-text" : outputPosition;
+      resolve(expr, scope, guards, pos);
       return;
     }
     for (const branch of branchesOf(expr, scope, guards)) {
-      if (branch.value !== undefined) checkOutput(branch.value, scope, branch.guards);
+      if (branch.value !== undefined) checkOutput(branch.value, scope, branch.guards, htmlContext);
     }
   };
 
@@ -1091,6 +1288,63 @@ export const checkAndCompile = (
     if (described.kind === "unknown") return described.schema;
     const guarded = described.kind !== "null" && (!described.nullable || guards.has(described.key));
     return guarded ? described.schema : withNull(described.schema);
+  };
+
+  /** True if `expr` is known to always evaluate to `null`, without emitting diagnostics. */
+  const isAlwaysNullExpr = (expr: Expr, scope: Scope, guards: Guards): boolean => {
+    if (expr.kind === "path") {
+      const [first, ...rest] = expr.segments;
+      const binding = first === undefined ? undefined : lookup(scope, first);
+      if (binding === undefined || binding.loop === true || binding.slot === true) return false;
+      let key = binding.id;
+      let current = describe(binding.schema);
+      for (const segment of rest) {
+        if (current.kind !== "object") return false;
+        let next: JsonSchema | undefined;
+        if (current.variants !== undefined) {
+          const narrowed = narrowVariants(current.variants, key, guards);
+          const schemas = narrowed.map((v) => ownValue(v.properties, segment));
+          next = schemas.every((s) => s !== undefined) ? schemas[0] : undefined;
+        } else {
+          next = ownValue(current.schema.properties, segment);
+        }
+        if (next === undefined) return false;
+        key = `${key}.${segment}`;
+        current = describe(next);
+      }
+      return current.kind === "null";
+    }
+    return false;
+  };
+
+  /** True if a condition in `let` can never hold (mirrors `compile.ts`'s `neverHolds`). */
+  const letNeverHolds = (test: Expr, scope: Scope, guards: Guards): boolean => {
+    if (test.kind === "binary") {
+      if (test.op === "and") {
+        const rightGuards = new Set([...guards, ...guardsOf(test.left, (e) => exprKey(e, scope))]);
+        return (
+          letNeverHolds(test.left, scope, guards) || letNeverHolds(test.right, scope, rightGuards)
+        );
+      }
+      if (test.op === "!=") {
+        if (test.right.kind === "literal" && test.right.value === null) {
+          return isAlwaysNullExpr(test.left, scope, guards);
+        }
+        if (test.left.kind === "literal" && test.left.value === null) {
+          return isAlwaysNullExpr(test.right, scope, guards);
+        }
+      }
+      if (test.op === "==") {
+        if (test.right.kind === "literal" && test.right.value !== null) {
+          return isAlwaysNullExpr(test.left, scope, guards);
+        }
+        if (test.left.kind === "literal" && test.left.value !== null) {
+          return isAlwaysNullExpr(test.right, scope, guards);
+        }
+      }
+      return false;
+    }
+    return isAlwaysNullExpr(test, scope, guards);
   };
 
   type LetContext = { readonly scope: Scope; readonly guards: Guards };
@@ -1107,9 +1361,10 @@ export const checkAndCompile = (
         guards: new Set([...guards, ...guardsOf(expr, (e) => exprKey(e, scope))]),
       };
     },
+    neverHolds: (expr, { scope, guards }) => letNeverHolds(expr, scope, guards),
     item: ({ scope, guards }, name, schema) => {
       const inner = new Map(scope);
-      inner.set(name, { id: `${name}#${nextId++}`, schema: schema ?? { description: "unknown" } });
+      inner.set(name, { id: `${name}#${nextId++}`, schema: schema ?? {} });
       inner.set("loop", { id: `loop#${nextId++}`, schema: LOOP_SCHEMA, loop: true });
       return { scope: inner, guards };
     },
@@ -1120,7 +1375,7 @@ export const checkAndCompile = (
   const reportSlotForm = (loc: Loc): void => {
     report(
       "component/slot-form",
-      "content can be passed to a component only in a format of the element tree form; pass values via props",
+      "component content (`=slot`) is only supported in element-tree formats; pass values via props",
       loc,
     );
   };
@@ -1141,7 +1396,7 @@ export const checkAndCompile = (
     const inner = new Map(scope);
     inner.set(node.name, {
       id: `${node.name}#${nextId++}`,
-      schema: schema ?? { description: "unknown" },
+      schema: schema ?? {},
     });
     return inner;
   };
@@ -1151,6 +1406,7 @@ export const checkAndCompile = (
     outer: Scope,
     guards: Guards,
     componentStack: readonly StackEntry[],
+    htmlContext: HtmlContext,
   ): void => {
     let scope = outer;
     for (const node of list) {
@@ -1165,13 +1421,13 @@ export const checkAndCompile = (
             if (format.base !== "tree") reportSlotForm(node.loc);
             break;
           }
-          checkOutput(node.expr, scope, guards);
+          checkOutput(node.expr, scope, guards, htmlContext);
           break;
         case "struct":
-          walk(node.children, scope, guards, componentStack);
+          walk(node.children, scope, guards, componentStack, htmlContext);
           break;
         case "entry":
-          walk([node.value], scope, guards, componentStack);
+          walk([node.value], scope, guards, componentStack, htmlContext);
           break;
         case "if": {
           resolve(node.test, scope, guards, "test");
@@ -1179,8 +1435,8 @@ export const checkAndCompile = (
             ...guards,
             ...guardsOf(node.test, (e) => exprKey(e, scope)),
           ]);
-          walk(node.consequent, scope, consequentGuards, componentStack);
-          walk(node.alternate, scope, guards, componentStack);
+          walk(node.consequent, scope, consequentGuards, componentStack, htmlContext);
+          walk(node.alternate, scope, guards, componentStack, htmlContext);
           break;
         }
         case "each": {
@@ -1189,17 +1445,17 @@ export const checkAndCompile = (
           const inner = new Map(scope);
           inner.set(node.item, {
             id: `${node.item}#${nextId++}`,
-            schema: itemSchema ?? { description: "unknown" },
+            schema: itemSchema ?? {},
           });
           inner.set("loop", { id: `loop#${nextId++}`, schema: LOOP_SCHEMA, loop: true });
-          walk(node.body, inner, guards, componentStack);
-          walk(node.alternate, scope, guards, componentStack);
+          walk(node.body, inner, guards, componentStack, htmlContext);
+          walk(node.alternate, scope, guards, componentStack, htmlContext);
           break;
         }
         case "component":
           break;
         case "element":
-          checkElement(node, scope, guards, componentStack);
+          checkElement(node, scope, guards, componentStack, htmlContext);
           break;
       }
     }
@@ -1221,23 +1477,28 @@ export const checkAndCompile = (
       );
     }
     const { schemes } = security;
-    if (schemes === undefined) return;
     const used = urls.map(schemeOf).filter((scheme) => scheme !== undefined);
-    if (used.includes("javascript") && !schemes.has("javascript")) {
+    if (schemes !== undefined && used.includes("javascript") && !schemes.has("javascript")) {
       report("security/javascript-url", "`javascript:` URLs are not allowed", attr.loc);
     } else if (local) {
-      // Resource attributes only allow relative URLs (`mailto:` has no meaning for them).
+      // Resource attributes only allow relative URLs (`mailto:`, `ftp:`, `data:`, etc. are not allowed).
       // `http:` and `https:` are reported above as external resources.
       if (used.some((scheme) => scheme !== "http" && scheme !== "https")) {
         report("security/unsafe-url", `${attr.name} attribute only allows relative URLs`, attr.loc);
       }
-    } else if (used.some((scheme) => !schemes.has(scheme))) {
-      const allowed = [...schemes].map((scheme) => `${scheme}:, `).join("");
-      report(
-        "security/unsafe-url",
-        `${attr.name} attribute only allows ${allowed}${schemes.size === 0 ? "" : "or "}relative URLs`,
-        attr.loc,
-      );
+    } else if (schemes !== undefined) {
+      const allowsHttp = schemes.has("http") || schemes.has("https");
+      const protocolRelative = !allowsHttp && urls.some((url) => url.startsWith("//"));
+      if (used.some((scheme) => !schemes.has(scheme)) || protocolRelative) {
+        const list = [...schemes].map((scheme) => `${scheme}:`);
+        const allowed =
+          list.length === 0
+            ? "relative URLs"
+            : list.length === 1
+              ? `${list[0]} or relative URLs`
+              : `${list.join(", ")}, or relative URLs`;
+        report("security/unsafe-url", `${attr.name} attribute only allows ${allowed}`, attr.loc);
+      }
     }
   };
 
@@ -1248,9 +1509,10 @@ export const checkAndCompile = (
   const isSafeAnimationTarget = (attr: Attr): boolean => {
     if (attr.value.kind !== "static") return false;
     const target = attr.value.value.trim().toLowerCase();
+    const blocksUrl = security.schemes !== undefined || !security.externalResources;
     // Reject targeting `attributeName` itself because the mutated attribute cannot be statically known.
     return (
-      !(URL_ATTRIBUTES.has(target) && security.schemes !== undefined) &&
+      !(URL_ATTRIBUTES.has(target) && blocksUrl) &&
       !security.forbidsAttribute(target) &&
       target !== "attributename"
     );
@@ -1273,36 +1535,46 @@ export const checkAndCompile = (
   };
 
   /**
-   * Checks the children of an element whose text the browser reads as JavaScript or CSS. The
-   * text is output as written, so no value can be put in it and it cannot end the element.
+   * Checks the children of `<script>` and `<style>`, where text is output verbatim. Uses a
+   * bitmask DFA with per-bit memoization across adjacent text nodes, `if` branches, and `each`
+   * loop iterations so split closing tags (`</sty` + `le>`), comment openers (`<!` + `--`), and
+   * prefixes completed by JSON output (`<!-` + `-1`, `</scrip` + `true`) are caught in O(N) time.
    */
   const checkRawText = (tag: string, list: readonly Node[]): void => {
-    for (const node of list) {
-      if (node.kind === "if") {
-        checkRawText(tag, node.consequent);
-        checkRawText(tag, node.alternate);
-      } else if (node.kind === "each") {
-        checkRawText(tag, node.body);
-        checkRawText(tag, node.alternate);
-      } else if (
-        tag === "script" &&
-        node.kind === "output" &&
-        node.expr.kind === "filter" &&
-        node.expr.name === "json"
-      ) {
-        // A value written as JSON is escaped so that it cannot end the element.
-      } else if (node.kind !== "text") {
-        report(
-          "structure/raw-text",
-          tag === "script"
-            ? "<script> holds only text, which is output as written, or a value written as JSON, like `=item | json`; pass any other value through an attribute of an element, like `data-id=id`"
-            : `<${tag}> holds only text, which is output as written; pass a value through an attribute of an element, like \`data-id=id\``,
-          node.loc,
-        );
-      } else if (
-        node.value.toLowerCase().includes(`</${tag}`) ||
-        (tag === "script" && node.value.includes("<!--"))
-      ) {
+    const forbidden = tag === "script" ? [`</${tag}`, "<!--"] : [`</${tag}`];
+    const prefixes: string[] = [""];
+    for (const token of forbidden) {
+      for (let k = 1; k < token.length; k++) {
+        const want = token.slice(0, k);
+        if (!prefixes.includes(want)) prefixes.push(want);
+      }
+    }
+    const maxTokenLen = Math.max(...forbidden.map((token) => token.length));
+    let jsonDangerMask = 0;
+    if (tag === "script") {
+      for (let i = 0; i < prefixes.length; i++) {
+        if (prefixes[i] === "<!-" || prefixes[i] === "</scrip") jsonDangerMask |= 1 << i;
+      }
+    }
+    const reported = new Set<Node>();
+    const nodeMemo = new WeakMap<Node, Int32Array>();
+
+    const advance = (mask: number, text: string, node: Node): number => {
+      const lower = text.toLowerCase();
+      let violated = forbidden.some((token) => lower.includes(token));
+      if (!violated && mask > 1) {
+        const head = lower.slice(0, maxTokenLen - 1);
+        for (let i = 1; i < prefixes.length; i++) {
+          if ((mask & (1 << i)) === 0) continue;
+          const combined = (prefixes[i] ?? "") + head;
+          if (forbidden.some((token) => combined.includes(token))) {
+            violated = true;
+            break;
+          }
+        }
+      }
+      if (violated && !reported.has(node)) {
+        reported.add(node);
         report(
           "structure/raw-text",
           tag === "script"
@@ -1311,7 +1583,101 @@ export const checkAndCompile = (
           node.loc,
         );
       }
-    }
+      let next = 1;
+      const tail = lower.length > maxTokenLen ? lower.slice(-maxTokenLen) : lower;
+      for (let k = 1; k < prefixes.length; k++) {
+        const want = prefixes[k] ?? "";
+        if (lower.length >= want.length) {
+          if (tail.endsWith(want)) next |= 1 << k;
+        } else {
+          for (let i = 0; i < prefixes.length; i++) {
+            if ((mask & (1 << i)) === 0) continue;
+            if (((prefixes[i] ?? "") + lower).endsWith(want)) {
+              next |= 1 << k;
+              break;
+            }
+          }
+        }
+      }
+      return next;
+    };
+
+    const evalSingleBit = (node: Node, singleMask: number): number => {
+      if (node.kind === "if") {
+        return walkRaw(node.consequent, singleMask) | walkRaw(node.alternate, singleMask);
+      }
+      if (node.kind === "each") {
+        const alt = walkRaw(node.alternate, singleMask);
+        let reached = walkRaw(node.body, singleMask);
+        // Fixed point across repeated iterations catches wrap-around splits like `each i in 1..2 { "le></sty" }`.
+        let frontier = reached & ~singleMask;
+        while (frontier !== 0) {
+          const next = walkRaw(node.body, frontier);
+          const added = next & ~(singleMask | reached);
+          reached |= next;
+          frontier = added;
+        }
+        return alt | reached;
+      }
+      if (
+        tag === "script" &&
+        node.kind === "output" &&
+        node.expr.kind === "filter" &&
+        node.expr.name === "json"
+      ) {
+        if ((singleMask & jsonDangerMask) !== 0 && !reported.has(node)) {
+          reported.add(node);
+          report(
+            "structure/raw-text",
+            "<script> cannot contain `</scrip` or `<!-` immediately before a JSON value",
+            node.loc,
+          );
+        }
+        // Escaped JSON output separates surrounding raw text and cannot end with `<` or `</`.
+        return 1;
+      }
+      if (node.kind !== "text") {
+        if (!reported.has(node)) {
+          reported.add(node);
+          report(
+            "structure/raw-text",
+            tag === "script"
+              ? "<script> only allows literal text (output verbatim) or JSON values like `=item | json`; pass other values via an element attribute like `data-id=id`"
+              : `<${tag}> only allows literal text (output verbatim); pass values via an element attribute like \`data-id=id\``,
+            node.loc,
+          );
+        }
+        return singleMask;
+      }
+      return advance(singleMask, node.value, node);
+    };
+
+    const stepNode = (node: Node, mask: number): number => {
+      let cache = nodeMemo.get(node);
+      if (cache === undefined) {
+        cache = new Int32Array(prefixes.length).fill(-1);
+        nodeMemo.set(node, cache);
+      }
+      let out = 0;
+      for (let b = 0; b < prefixes.length; b++) {
+        if ((mask & (1 << b)) === 0) continue;
+        let mapped = cache[b] ?? -1;
+        if (mapped === -1) {
+          mapped = evalSingleBit(node, 1 << b);
+          cache[b] = mapped;
+        }
+        out |= mapped;
+      }
+      return out;
+    };
+
+    const walkRaw = (nodes: readonly Node[], startMask: number): number => {
+      let mask = startMask;
+      for (const node of nodes) mask = stepNode(node, mask);
+      return mask;
+    };
+
+    walkRaw(list, 1);
   };
 
   /** Checks the condition of `name=value if cond` and returns the facts known for the value. */
@@ -1326,14 +1692,22 @@ export const checkAndCompile = (
     scope: Scope,
     guards: Guards,
     componentStack: readonly StackEntry[],
+    htmlContext: HtmlContext,
   ): void => {
     if (isComponentTag(node.tag)) {
-      checkComponentUse(node, scope, guards, componentStack);
+      checkComponentUse(node, scope, guards, componentStack, htmlContext);
       return;
     }
     if (!isHtmlFormat) {
       checkFormatElement(node, scope, guards, componentStack);
       return;
+    }
+    if (htmlContext === "rcdata") {
+      report(
+        "structure/rcdata-element",
+        `<${node.tag}> cannot appear inside ${TEXT_ONLY_HTML_LIST}; these elements only hold text`,
+        node.loc,
+      );
     }
     // HTML tag and attribute names are case-insensitive, so lowercase before checking.
     const tag = node.tag.toLowerCase();
@@ -1347,7 +1721,15 @@ export const checkAndCompile = (
         node.loc,
       );
     } else if (RAW_TEXT_ELEMENTS.has(tag)) {
-      checkRawText(tag, node.children);
+      if (htmlContext === "foreign") {
+        report(
+          "structure/raw-text",
+          `<${node.tag}> cannot appear inside <svg>, <math>, or <noscript>, where raw text can break out of HTML parsing`,
+          node.loc,
+        );
+      } else {
+        checkRawText(tag, node.children);
+      }
     } else if (
       !tag.includes("-") &&
       !KNOWN_ELEMENTS.has(tag) &&
@@ -1374,11 +1756,11 @@ export const checkAndCompile = (
       const name = attr.name.toLowerCase();
       // `class` may be written several times; its values are joined.
       if (seen.has(name) && name !== "class") {
-        report("structure/duplicate-attribute", `duplicate attribute ${attr.name}`, attr.loc);
+        report("structure/duplicate-attribute", `duplicate attribute \`${attr.name}\``, attr.loc);
       }
       seen.add(name);
       if (name.startsWith(":")) {
-        report("syntax/unknown-directive", `unknown directive ${attr.name}`, attr.loc);
+        report("syntax/unknown-directive", `unknown directive \`${attr.name}\``, attr.loc);
         continue;
       }
       if (security.forbidsAttribute(name)) {
@@ -1393,7 +1775,7 @@ export const checkAndCompile = (
       if (name === "attributename" && security.limitsAttributes && !isSafeAnimationTarget(attr)) {
         report(
           "security/forbidden-attribute",
-          "SVG animation cannot target URL attributes; attributeName must be a static attribute name",
+          "SVG animation `attributeName` must be a static attribute name and cannot target forbidden attributes, URL attributes, or `attributeName`",
           attr.loc,
         );
         continue;
@@ -1404,8 +1786,15 @@ export const checkAndCompile = (
         checkCssUrl(name, attr);
         continue;
       }
-      const url = URL_ATTRIBUTES.has(name) && security.schemes !== undefined;
-      resolve(attr.value.expr, scope, valueGuards, url ? "url" : "attr");
+      const url =
+        (URL_ATTRIBUTES.has(name) && security.schemes !== undefined) ||
+        (isResourceAttribute(tag, name) && !security.externalResources);
+      const position: Position = url
+        ? URL_LIST_ATTRIBUTES.has(name)
+          ? "url-list"
+          : "url"
+        : "attr";
+      resolve(attr.value.expr, scope, valueGuards, position);
     }
     if (tag === "template" && node.attrs.length > 0) {
       report(
@@ -1417,7 +1806,7 @@ export const checkAndCompile = (
     if (tag === "img" && !seen.has("alt") && !disabled.has("a11y/img-alt")) {
       report("a11y/img-alt", "<img> is missing alt text (alt attribute)", node.loc);
     }
-    walk(node.children, scope, guards, componentStack);
+    walk(node.children, scope, guards, componentStack, childHtmlContext(tag, htmlContext));
   };
 
   /** Checks an element of a tree format other than HTML. Names are case-sensitive. */
@@ -1440,13 +1829,13 @@ export const checkAndCompile = (
     const seen = new Set<string>();
     for (const attr of node.attrs) {
       if (seen.has(attr.name)) {
-        report("structure/duplicate-attribute", `duplicate attribute ${attr.name}`, attr.loc);
+        report("structure/duplicate-attribute", `duplicate attribute \`${attr.name}\``, attr.loc);
       }
       seen.add(attr.name);
       const valueGuards = conditionGuards(attr, scope, guards);
       if (attr.value.kind === "expr") resolve(attr.value.expr, scope, valueGuards, "attr");
     }
-    walk(node.children, scope, guards, componentStack);
+    walk(node.children, scope, guards, componentStack, "normal");
   };
 
   const checkComponentUse = (
@@ -1454,6 +1843,7 @@ export const checkAndCompile = (
     scope: Scope,
     guards: Guards,
     componentStack: readonly StackEntry[],
+    htmlContext: HtmlContext,
   ): void => {
     // Placements inside unplaced components are not rendered, so do not count them as used.
     if (!componentStack.some((entry) => entry.unplaced === true)) used.add(node.tag);
@@ -1475,12 +1865,19 @@ export const checkAndCompile = (
     if (platform !== undefined && format.base !== "tree") {
       report(
         "component/platform-form",
-        `${node.tag} outputs markup, so it can be placed only in a format of the element tree form`,
+        `platform component \`${node.tag}\` outputs markup and can only be used in element-tree formats`,
         node.loc,
       );
       return;
     }
     if (platform !== undefined) {
+      if (isHtmlFormat && htmlContext !== "normal") {
+        report(
+          "component/html-context",
+          `platform component \`${node.tag}\` outputs raw HTML and cannot be placed inside ${RESTRICTED_HTML_LIST}`,
+          node.loc,
+        );
+      }
       for (const attr of node.attrs) {
         if (!platform.props.includes(attr.name)) {
           report("component/unknown-prop", `${node.tag} has no prop \`${attr.name}\``, attr.loc);
@@ -1510,7 +1907,7 @@ export const checkAndCompile = (
       ]);
       report(
         "component/unknown",
-        `component ${node.tag} is not defined${hint === undefined ? "" : `; did you mean ${hint}?`}`,
+        `component \`${node.tag}\` is not defined${hint === undefined ? "" : `; did you mean \`${hint}\`?`}`,
         node.loc,
         suggest(node.loc, 0, node.tag.length, hint),
       );
@@ -1546,8 +1943,11 @@ export const checkAndCompile = (
             node.loc,
           );
         }
-        // The content is written here, so it sees the names of this place, not of the component.
-        walk(node.children, scope, guards, componentStack);
+        // Check slot content under the stricter of the call-site context and the component's `=slot` context.
+        const slotCtx = isHtmlFormat
+          ? stricterHtmlContext(htmlContext, slotHtmlContexts.get(node.tag) ?? "normal")
+          : "normal";
+        walk(node.children, scope, guards, componentStack, slotCtx);
       }
     }
     const inner = new Map(commonScope);
@@ -1584,25 +1984,32 @@ export const checkAndCompile = (
         report("component/missing-prop", `${node.tag} is missing prop \`${prop}\``, node.loc);
       }
     }
-    if (selfPlacement && current?.unplaced === true) return;
     if (selfPlacement && current !== undefined) {
-      // Recursive calls must pass prop types assignable to the outer call's prop types.
-      for (const [name, value] of propSchemas) {
-        const outer = current.props.get(name);
-        if (outer === undefined || !assignableTo(outer, value)) {
-          report(
-            "component/recursive-type",
-            `recursive call must pass prop \`${name}\` with the same type as the outer call`,
-            node.loc,
-          );
+      if (current.unplaced !== true) {
+        // Recursive calls must pass prop types assignable to the outer call's prop types.
+        for (const [name, value] of propSchemas) {
+          const outer = current.props.get(name);
+          if (outer === undefined || !assignableTo(outer, value)) {
+            report(
+              "component/recursive-type",
+              `recursive call must pass prop \`${name}\` with the same type as the outer call`,
+              node.loc,
+            );
+          }
         }
       }
-      return;
+      // Re-check the body once if the recursive call entered a stricter HTML context (e.g. inside `<textarea>`).
+      if (stricterHtmlContext(current.htmlContext, htmlContext) === current.htmlContext) return;
     }
-    const walkedKey = `${node.tag}(${[...propSchemas]
-      .map(([name, value]) => `${name}:${typeKey(value.schema)}:${String(value.nullable)}`)
-      .toSorted()
-      .join(",")})`;
+    const nextUnplaced = current?.unplaced === true && selfPlacement;
+    const walkedKey = `${node.tag}@${htmlContext}(${
+      nextUnplaced
+        ? "*"
+        : [...propSchemas]
+            .map(([name, value]) => `${name}:${typeKey(value.schema)}:${String(value.nullable)}`)
+            .toSorted()
+            .join(",")
+    })`;
     // Nesting beyond the limit is reported by `checkComponentNesting`; just stop here.
     if (!(componentStack.length < limits.depth)) return;
     if (walkedComponents.has(walkedKey)) return;
@@ -1620,15 +2027,33 @@ export const checkAndCompile = (
       instantiationReported = true;
       return;
     }
-    placedComponents.add(node.tag);
-    walk(definition.body, inner, innerGuards, [
-      ...componentStack,
-      { name: node.tag, props: propSchemas },
-    ]);
+    if (!componentStack.some((entry) => entry.unplaced === true)) placedComponents.add(node.tag);
+    if (nextUnplaced) {
+      const unknownInner = new Map(commonScope);
+      unknownInner.set(SLOT, SLOT_BINDING);
+      for (const prop of definition.props) {
+        unknownInner.set(prop, { id: `${prop}#${nextId++}`, schema: {} });
+      }
+      walk(
+        definition.body,
+        unknownInner,
+        new Set(),
+        [...componentStack, { name: node.tag, props: new Map(), htmlContext, unplaced: true }],
+        htmlContext,
+      );
+      return;
+    }
+    walk(
+      definition.body,
+      inner,
+      innerGuards,
+      [...componentStack, { name: node.tag, props: propSchemas, htmlContext }],
+      htmlContext,
+    );
   };
 
   checkShape(nodes, limits, report);
-  // Content passed to a component is written out at each `=slot`, so count it where it is output.
+  // Slot content is emitted at each `=slot`, so count it once per `=slot` site.
   const expansion = createExpansion(definedComponents, (node) =>
     node.kind === "element" || node.kind === "struct" ? 1 : 0,
   );
@@ -1646,7 +2071,7 @@ export const checkAndCompile = (
   checkComponentNesting(nodes, definedComponents, limits.depth, report);
   if (format.base !== "tree") checkStructure(nodes, format.base, report);
   if (format.rules !== undefined) diagnostics.push(...format.rules(nodes));
-  walk(nodes, rootScope, new Set(), []);
+  walk(nodes, rootScope, new Set(), [], "normal");
   // Also check elements, attributes, and static URLs in unplaced components with unknown prop types.
   for (const definition of definedComponents.values()) {
     if (placedComponents.has(definition.name)) continue;
@@ -1654,23 +2079,27 @@ export const checkAndCompile = (
     const inner = new Map(commonScope);
     inner.set(SLOT, SLOT_BINDING);
     for (const prop of definition.props) {
-      inner.set(prop, { id: `${prop}#${nextId++}`, schema: { description: "unknown" } });
+      inner.set(prop, { id: `${prop}#${nextId++}`, schema: {} });
     }
-    walk(definition.body, inner, new Set(), [
-      { name: definition.name, props: new Map(), unplaced: true },
-    ]);
+    walk(
+      definition.body,
+      inner,
+      new Set(),
+      [{ name: definition.name, props: new Map(), htmlContext: "normal", unplaced: true }],
+      "normal",
+    );
   }
   for (const name of options.requiredComponents ?? []) {
     if (!used.has(name)) {
-      report("component/required-missing", `required component ${name} is missing`, {
+      report("component/required-missing", `required component \`${name}\` is missing`, {
         line: 1,
         column: 1,
       });
     }
   }
   // Compute the operation limit from the compiled IR using the same counting rules as the renderer.
-  // Only run compilation when there are no diagnostics.
-  if (diagnostics.length > 0) return { diagnostics };
+  // Skip compilation when there are diagnostics or when callers only observe references (hover/completion).
+  if (diagnostics.length > 0 || !compileProgram) return { diagnostics };
   const program = compile(nodes, options);
   // Treat NaN maxOps as exceeding the limit. Where lists may have no `maxItems`, or there is no
   // schema, a template without a bound is accepted: the engine stops its rendering at the

@@ -1,5 +1,5 @@
-// Each mistake below is reported with the way to fix it.
-// "Fix" corrects the ones that have one certain correction.
+// Each mistake below is reported with a suggested fix.
+// "Fix" applies the unambiguous auto-fixes.
 main {
   h1 { {{ site.name }} }
   ul.works {

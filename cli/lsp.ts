@@ -34,33 +34,112 @@ const toMessage = (value: unknown): Message | undefined => {
   };
 };
 
-/** Splits a byte stream into messages framed by `Content-Length` headers. */
+const MAX_HEADER_BYTES = 8 * 1024;
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+/** Converts a `file:` URI to a resolved filesystem path, or `undefined` if invalid. */
+const uriToFile = (uri: string): string | undefined => {
+  if (!uri.startsWith("file:")) return undefined;
+  try {
+    return resolve(fileURLToPath(uri));
+  } catch {
+    return undefined;
+  }
+};
+
+/** Splits a byte stream into messages framed by `Content-Length` headers in O(N) time. */
 export const createMessageReader = (onMessage: (message: Message) => void) => {
-  let buffer = Buffer.alloc(0);
-  return (chunk: Buffer): void => {
-    buffer = Buffer.concat([buffer, chunk]);
+  let chunks: Buffer[] = [];
+  let buffered = 0;
+  /** Remaining bytes of an oversized body to skip so subsequent messages stay framed. */
+  let discardRemaining = 0;
+  /** Parsed `Content-Length` of the message body currently being accumulated, or `undefined` when reading headers. */
+  let expectedLength: number | undefined;
+
+  const compact = (): Buffer => {
+    if (chunks.length === 0) return Buffer.alloc(0);
+    if (chunks.length === 1) return chunks[0] ?? Buffer.alloc(0);
+    const merged = Buffer.concat(chunks, buffered);
+    chunks = [merged];
+    return merged;
+  };
+
+  const reset = (rest?: Buffer): void => {
+    if (rest !== undefined && rest.length > 0) {
+      chunks = [rest];
+      buffered = rest.length;
+    } else {
+      chunks = [];
+      buffered = 0;
+    }
+  };
+
+  return (incoming: Buffer): void => {
+    let chunk = incoming;
+    if (chunk.length === 0) return;
+    if (discardRemaining > 0) {
+      if (chunk.length <= discardRemaining) {
+        discardRemaining -= chunk.length;
+        return;
+      }
+      chunk = chunk.subarray(discardRemaining);
+      discardRemaining = 0;
+    }
+    chunks.push(chunk);
+    buffered += chunk.length;
+
     for (;;) {
+      if (expectedLength !== undefined) {
+        if (buffered < expectedLength) return;
+        const buffer = compact();
+        const body = buffer.subarray(0, expectedLength).toString("utf8");
+        reset(buffer.subarray(expectedLength));
+        expectedLength = undefined;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(body);
+        } catch {
+          continue;
+        }
+        const message = toMessage(parsed);
+        if (message !== undefined) onMessage(message);
+        continue;
+      }
+
+      const buffer = compact();
       const headerEnd = buffer.indexOf("\r\n\r\n");
-      if (headerEnd === -1) return;
+      if (headerEnd === -1) {
+        if (buffer.length > MAX_HEADER_BYTES) reset();
+        return;
+      }
+      if (headerEnd > MAX_HEADER_BYTES) {
+        reset(buffer.subarray(headerEnd + 4));
+        continue;
+      }
       const header = buffer.subarray(0, headerEnd).toString("ascii");
       const match = /(?:^|\r\n)Content-Length:[ \t]*(\d+)[ \t]*(?:\r\n|$)/i.exec(header);
+      const start = headerEnd + 4;
       if (match === null) {
-        buffer = buffer.subarray(headerEnd + 4);
+        reset(buffer.subarray(start));
         continue;
       }
       const length = Number(match[1]);
-      const start = headerEnd + 4;
-      if (buffer.length < start + length) return;
-      const body = buffer.subarray(start, start + length).toString("utf8");
-      buffer = buffer.subarray(start + length);
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(body);
-      } catch {
-        continue;
+      if (!Number.isSafeInteger(length) || length < 0) {
+        reset();
+        return;
       }
-      const message = toMessage(parsed);
-      if (message !== undefined) onMessage(message);
+      const rest = buffer.subarray(start);
+      if (length > MAX_BODY_BYTES) {
+        if (rest.length >= length) {
+          reset(rest.subarray(length));
+          continue;
+        }
+        discardRemaining = length - rest.length;
+        reset();
+        return;
+      }
+      expectedLength = length;
+      reset(rest);
     }
   };
 };
@@ -86,9 +165,9 @@ export const toLspDiagnostic = (d: Diagnostic, file?: string) => {
 };
 
 /**
- * Quick fixes for the diagnostics of `file` on the lines `from` to `to` (0-based). A certain
- * correction is the preferred action; a suggestion, such as the closest known name, is offered
- * for the author to choose. Each replaces text in the document `uri`.
+ * Builds LSP quick-fix code actions for diagnostics in `file` on lines `from`..=`to` (0-based).
+ * Unambiguous `fix` edits are preferred actions; `suggestion` guesses are non-preferred actions
+ * for the user to choose.
  */
 export const toLspCodeActions = (
   uri: string,
@@ -136,19 +215,22 @@ export const toLspCodeActions = (
 /** An LSP position: a 0-based line and a 0-based offset in UTF-16 code units within the line. */
 type Position = { readonly line: number; readonly character: number };
 
-/** Converts an LSP position to an offset of `text`. A position past a line ends at its end. */
+/** Converts an LSP position to a UTF-16 offset in `text`, clamping out-of-range coordinates. */
 export const offsetAt = (text: string, position: Position): number => {
+  const targetLine = Math.max(0, position.line);
+  const targetChar = Math.max(0, position.character);
   let start = 0;
-  for (let line = 0; line < position.line; line++) {
+  for (let line = 0; line < targetLine; line++) {
     const next = text.indexOf("\n", start);
     if (next === -1) return text.length;
     start = next + 1;
   }
-  const end = text.indexOf("\n", start);
-  return Math.min(start + position.character, end === -1 ? text.length : end);
+  const nl = text.indexOf("\n", start);
+  const end = nl === -1 ? text.length : nl > start && text[nl - 1] === "\r" ? nl - 1 : nl;
+  return Math.min(start + targetChar, end);
 };
 
-/** Converts an offset of `text` to an LSP position. */
+/** Converts a UTF-16 offset in `text` to an LSP position. */
 export const positionAt = (text: string, offset: number): Position => {
   const before = text.slice(0, offset);
   const lineStart = before.lastIndexOf("\n") + 1;
@@ -216,12 +298,15 @@ export const startLanguageServer = (configPath: string | undefined): void => {
       ),
     );
 
-  /** The files a loaded configuration was read from. */
+  /** Files a loaded configuration depends on (config, schemas, messages, and shared files). */
   const watched = (path: string, views: readonly ResolvedView[]): string[] => [
-    path,
-    ...views.flatMap((v) => [
-      ...(v.schemaPath === undefined ? [] : [v.schemaPath]),
-      ...v.sharedPaths,
+    ...new Set([
+      path,
+      ...views.flatMap((v) => [
+        ...(v.schemaPath === undefined ? [] : [v.schemaPath]),
+        ...(v.messagesPath === undefined ? [] : [v.messagesPath]),
+        ...v.sharedPaths,
+      ]),
     ]),
   ];
 
@@ -253,8 +338,8 @@ export const startLanguageServer = (configPath: string | undefined): void => {
   ): Promise<
     { readonly file: string; readonly options: CheckOptions; readonly shared: boolean } | undefined
   > => {
-    if (!uri.startsWith("file:")) return undefined;
-    const file = resolve(fileURLToPath(uri));
+    const file = uriToFile(uri);
+    if (file === undefined) return undefined;
     const config = configPath ?? (await findConfig(file));
     if (config === undefined) return undefined;
     const views = await viewsOf(config);
@@ -275,8 +360,8 @@ export const startLanguageServer = (configPath: string | undefined): void => {
   };
 
   /**
-   * The options for completion and hover in a document. A shared file is read as a template of
-   * components, with the other shared files around it.
+   * Resolves completion and hover options for a document, treating a shared file as a template
+   * alongside the view's other shared files.
    */
   const editorOptions = async (uri: string): Promise<CheckOptions | undefined> => {
     const found = await optionsOf(uri);
@@ -329,13 +414,12 @@ export const startLanguageServer = (configPath: string | undefined): void => {
           method: "textDocument/publishDiagnostics",
           params: {
             uri,
-            diagnostics: diagnostics.map((d) =>
-              toLspDiagnostic(d, uri.startsWith("file:") ? resolve(fileURLToPath(uri)) : undefined),
-            ),
+            diagnostics: diagnostics.map((d) => toLspDiagnostic(d, uriToFile(uri))),
           },
         });
       },
       (error: unknown) => {
+        if (shutdown) return;
         send({
           method: "window/logMessage",
           params: { type: 1, message: error instanceof Error ? error.message : String(error) },
@@ -436,7 +520,7 @@ export const startLanguageServer = (configPath: string | undefined): void => {
           return;
         }
         const lines = { from: start["line"], to: end["line"] };
-        const file = doc.uri.startsWith("file:") ? resolve(fileURLToPath(doc.uri)) : undefined;
+        const file = uriToFile(doc.uri);
         diagnose(doc.uri, text).then(
           (diagnostics) => {
             send({ id, result: toLspCodeActions(doc.uri, text, diagnostics, lines, file) });
@@ -482,4 +566,8 @@ export const startLanguageServer = (configPath: string | undefined): void => {
   };
 
   process.stdin.on("data", createMessageReader(handle));
+  process.stdin.on("end", () => {
+    // Set exitCode rather than calling process.exit so in-flight async responses flush first.
+    process.exitCode = shutdown ? 0 : 1;
+  });
 };

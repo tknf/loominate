@@ -1,8 +1,8 @@
 import { isEscaped, RAW_QUOTE } from "./source.ts";
 
 /**
- * Where a position of a template is: in code, in a `// ...` comment, in a string, in a value
- * embedded in a string (`{ }`), or in a string inside such a value.
+ * Lexical context at a template position: code, `// ...` comment, string, embedded expression
+ * (`{ }`), or string inside an embedded expression.
  */
 export type ScanContext = "code" | "comment" | "string" | "embed" | "inner-string";
 
@@ -16,25 +16,27 @@ export type ScanState = {
 };
 
 /**
- * Scans a template from the start and calls `onLine` at the start of every line with the state
- * there. Returns the state at `end`. The scanner only tells code, comments, and strings apart,
- * so it works on a template that does not parse yet.
+ * Internal linear-time line scanner that reports line start offset, context, and bracket depth
+ * without copying the bracket stack on every line.
  */
-export const scan = (
+export const scanLines = (
   source: string,
-  end: number = source.length,
-  onLine?: (offset: number, state: ScanState) => void,
+  end: number,
+  onLine?: (offset: number, context: ScanContext, depth: number) => void,
+  onStateLine?: (offset: number, state: ScanState) => void,
 ): ScanState => {
   let context: ScanContext = "code";
   /** True inside a raw string (`"""..."""`), which only its closing quotes end. */
   let raw = false;
   const brackets: Bracket[] = [];
-  onLine?.(0, { context, brackets });
+  onLine?.(0, context, brackets.length);
+  onStateLine?.(0, { context, brackets: [...brackets] });
   for (let p = 0; p < end; p++) {
     const c = source[p];
     if (c === "\n") {
       if (context === "comment") context = "code";
-      onLine?.(p + 1, { context, brackets });
+      onLine?.(p + 1, context, brackets.length);
+      onStateLine?.(p + 1, { context, brackets: [...brackets] });
       continue;
     }
     switch (context) {
@@ -81,3 +83,14 @@ export const scan = (
   }
   return { context, brackets: [...brackets] };
 };
+
+/**
+ * Scans a template from the start and calls `onLine` at the start of every line with the state
+ * there. Returns the state at `end`. The scanner only distinguishes code, comments, and strings,
+ * so it works on a template that does not parse yet.
+ */
+export const scan = (
+  source: string,
+  end: number = source.length,
+  onLine?: (offset: number, state: ScanState) => void,
+): ScanState => scanLines(source, end, undefined, onLine);

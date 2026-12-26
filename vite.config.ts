@@ -18,9 +18,10 @@ export default defineConfig({
     },
   ],
   test: {
+    include: ["test/**/*.test.ts"],
     coverage: {
       // The CLI runs in child processes in its tests, so only the engine and checker are measured.
-      include: ["src/**"],
+      include: ["src/**/*.ts"],
       thresholds: { lines: 95, branches: 85, functions: 95 },
     },
   },

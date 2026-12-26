@@ -206,10 +206,13 @@ describe("values embedded in strings", () => {
     );
   });
 
-  test("a URL list attribute checks the joined value when rendering", () => {
-    const source = 'img(srcset="#a-{title}" alt="")';
-    expect(renderOf(source, makeData({ title: "x" }))).toBe('<img srcset="#a-x" alt="">');
-    expect(renderOf(source, makeData({ title: "x, javascript:alert(1) 2x" }))).toBe(
+  test("a multi-URL attribute rejects embedded values and checks runtime URL lists", () => {
+    expect(codesOf('img(srcset="#a-{title}" alt="")')).toEqual(["type/url-required"]);
+    const source = 'img(srcset=url alt="")';
+    expect(renderOf(source, makeData({ url: "/a.png 1x, /b.png 2x" }))).toBe(
+      '<img srcset="/a.png 1x, /b.png 2x" alt="">',
+    );
+    expect(renderOf(source, makeData({ url: "x, javascript:alert(1) 2x" }))).toBe(
       '<img srcset="about:invalid#loominate" alt="">',
     );
   });
@@ -464,7 +467,7 @@ describe("where to write what a template cannot", () => {
     ['style { "p \\{ color: red }" }', "put the CSS in a separate file"],
     ['script { "go()" }', "put the JavaScript in a separate file"],
     ['link(rel="stylesheet" href="/a.css")', "to load a stylesheet"],
-    ['meta(charset="utf-8")', "the platform writes it"],
+    ['meta(charset="utf-8")', "the platform emits it"],
     ['form(action="/x") { }', "a form sends data to the platform"],
     ['iframe(src="/x")', "it loads another document or program"],
   ])("%s", (source, hint) => {

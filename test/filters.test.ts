@@ -197,4 +197,15 @@ describe("filter checks in templates", () => {
       "<p>a</p><span>a</span><p>b</p><span>b</span>",
     );
   });
+
+  test("date formats years 0000-0099 without mapping them to 1900s and zero-pads YYYY", () => {
+    expect(run("date", "0050-01-01", ["YYYY-MM-DD"])).toBe("0050-01-01");
+    expect(run("date", "0050-01-01T00:00:00Z", ["YYYY-MM-DD"])).toBe("0050-01-01");
+    expect(run("date", "2026-02-31", ["YYYY-MM-DD"])).toBe("2026-02-31");
+  });
+
+  test("truncate clamps negative counts to 0 in schemaless mode", () => {
+    expect(run("truncate", "hello", [-1])).toBe("…");
+    expect(run("truncate", "", [0])).toBe("");
+  });
 });

@@ -1,4 +1,5 @@
 import { shapeOf } from "./json.ts";
+import { addBound, mulBound } from "./limits.ts";
 import { resolveSecurity, type SecurityRules } from "./security.ts";
 import type { Attr, Expr, Node } from "./ast.ts";
 import {
@@ -43,6 +44,7 @@ import {
   isHtml,
   linkSchema,
   propertyOf,
+  withNull,
   type JsonSchema,
 } from "./schema.ts";
 
@@ -105,11 +107,12 @@ const maxItemsOf = (schema: JsonSchema | undefined): number =>
     ? Number.POSITIVE_INFINITY
     : (describe(schema).schema.maxItems ?? Number.POSITIVE_INFINITY);
 
-/** Type of `??`. Null literals do not determine the resulting type. */
+/** Type of `??`. Returns `undefined` when either operand has an unknown schema; null literals fall through to the right. */
 const coalesceSchema = (
   l: JsonSchema | undefined,
   r: JsonSchema | undefined,
-): JsonSchema | undefined => (l !== undefined && describe(l).kind !== "null" ? l : (r ?? l));
+): JsonSchema | undefined =>
+  l === undefined || r === undefined ? undefined : describe(l).kind !== "null" ? l : r;
 
 export type CompileOptions = {
   /** The data schema the template was checked with, if it was checked with one. */
@@ -121,7 +124,7 @@ export type CompileOptions = {
   readonly format?: string;
   /** Formats the platform registers, in addition to the built-in ones. */
   readonly formats?: Readonly<Record<string, OutputFormat>>;
-  /** The rules of the HTML format the template was checked with. `false` turns them off. */
+  /** Security rules for HTML output and table formats (such as CSV formula protection). `false` disables all rules. */
   readonly security?: SecurityRules | false;
 };
 
@@ -192,16 +195,41 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
   const compileExpr = (expr: Expr, env: Env, facts: Facts): Compiled => {
     switch (expr.kind) {
       case "cond": {
+        if (neverHolds(expr.test, env, facts)) {
+          return expr.alternate === undefined
+            ? { e: { k: "lit", value: null }, schema: { type: "null" }, cost: 0 }
+            : compileExpr(expr.alternate, env, facts);
+        }
         const t = compileExpr(expr.test, env, facts);
-        const a = compileExpr(expr.consequent, env, withFacts(facts, expr.test, env));
+        const consequentFacts = withFacts(facts, expr.test, env);
+        const a = compileExpr(expr.consequent, env, consequentFacts);
         const b =
           expr.alternate === undefined
-            ? { e: { k: "lit", value: null } as const, schema: undefined, cost: 0 }
+            ? {
+                e: { k: "lit", value: null } as const,
+                schema: { type: "null" } as JsonSchema,
+                cost: 0,
+              }
             : compileExpr(expr.alternate, env, facts);
+        const merged =
+          a.schema === undefined || b.schema === undefined
+            ? undefined
+            : coalesceSchema(a.schema, b.schema);
+        const aKey = keyOf(expr.consequent, env);
+        const bKey = expr.alternate === undefined ? undefined : keyOf(expr.alternate, env);
+        const aNull =
+          a.schema !== undefined &&
+          (describe(a.schema).kind === "null" ||
+            (describe(a.schema).nullable && (aKey === undefined || !consequentFacts.has(aKey))));
+        const bNull =
+          expr.alternate === undefined ||
+          (b.schema !== undefined &&
+            (describe(b.schema).kind === "null" ||
+              (describe(b.schema).nullable && (bKey === undefined || !facts.has(bKey)))));
         return {
           e: { k: "cond", t: t.e, a: a.e, b: b.e },
-          schema: coalesceSchema(a.schema, b.schema),
-          cost: t.cost + a.cost + b.cost,
+          schema: merged !== undefined && (aNull || bNull) ? withNull(merged) : merged,
+          cost: addBound(t.cost, addBound(a.cost, b.cost)),
         };
       }
       case "concat": {
@@ -209,7 +237,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         return {
           e: { k: "cat", parts: parts.map((part) => part.e) },
           schema: concatSchema(expr),
-          cost: parts.reduce((sum, part) => sum + part.cost, 0),
+          cost: parts.reduce((sum, part) => addBound(sum, part.cost), 0),
         };
       }
       case "literal":
@@ -241,7 +269,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
           // Outside body text, the checker requires matching HTML-ness across `??` operands.
           // Use the type of the first non-null literal operand, matching the checker.
           schema: expr.op === "??" ? coalesceSchema(l.schema, r.schema) : undefined,
-          cost: l.cost + r.cost,
+          cost: addBound(l.cost, r.cost),
         };
       }
       case "filter": {
@@ -251,7 +279,12 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
           filter !== undefined && input.schema !== undefined
             ? filter.check(describe(input.schema), expr.args)
             : undefined;
-        const schema = result?.ok === true ? result.schema : undefined;
+        const schema =
+          result?.ok === true
+            ? result.nullable
+              ? withNull(result.schema)
+              : result.schema
+            : undefined;
         if (expr.name === "t" && expr.named !== undefined) {
           const values = expr.named.map(({ name, value }) => ({
             name,
@@ -260,7 +293,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
           return {
             e: { k: "msg", key: input.e, values: values.map(({ name, e }) => ({ name, e })) },
             schema,
-            cost: values.reduce((sum, value) => sum + value.cost, input.cost + 1),
+            cost: values.reduce((sum, value) => addBound(sum, value.cost), addBound(input.cost, 1)),
           };
         }
         if (expr.name === "json") {
@@ -269,10 +302,10 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
             return {
               e: { k: "json", e: input.e, shape: shape.shape },
               schema,
-              cost: input.cost + shape.size,
+              cost: addBound(input.cost, shape.size),
             };
           }
-          // Without a schema, the value is written by what it holds when the template renders.
+          // Without a schema, `json` serializes values dynamically based on their runtime type.
           if (rootSchema === undefined) {
             return {
               e: { k: "json", e: input.e, shape: 1 },
@@ -284,7 +317,10 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         return {
           e: { k: "f", name: expr.name, input: input.e, args: expr.args },
           schema,
-          cost: input.cost + 1 + visitsOf(filter, maxItemsOf(input.schema), expr.args),
+          cost: addBound(
+            addBound(input.cost, 1),
+            visitsOf(filter, maxItemsOf(input.schema), expr.args),
+          ),
         };
       }
       case "path": {
@@ -322,20 +358,20 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
 
   /** Number of enclosing `let` values. Inside one, structures build values instead of output. */
   let letDepth = 0;
-  /** Content passed to a component, with the names of the place it was written in. */
+  /** Slot content passed to a component, captured with the call site's environment and facts. */
   type Content = {
     readonly nodes: readonly Node[];
     readonly env: Env;
     readonly facts: Facts;
     /** The content of the component the nodes were written in. `=slot` inside them outputs it. */
     readonly outer: Content | undefined;
-    /** The components being written out around the place the nodes were written in. */
+    /** Components currently being inlined at the slot content's call site. */
     readonly inlining: ReadonlySet<string>;
   };
   /** The content of the component whose body is being compiled. */
   let content: Content | undefined;
   /**
-   * Components whose body is being written out for a placement with content. A checked template
+   * Components currently being inlined for placements with slot content. A checked template
    * never places such a component inside its own body; this keeps unchecked input from looping.
    */
   let inlining: ReadonlySet<string> = new Set();
@@ -347,9 +383,16 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     value: (expr, { env, facts }) => compileExpr(expr, env, facts).schema,
     list: (expr, { env, facts }) => compileExpr(expr, env, facts).schema,
     test: (expr, { env, facts }) => ({ env, facts: withFacts(facts, expr, env) }),
+    neverHolds: (expr, { env, facts }) => neverHolds(expr, env, facts),
     item: ({ env, facts }, name, schema) => {
       const inner = new Map(env);
       inner.set(name, { id: `${name}#${nextId++}`, e: { k: "lit", value: null }, schema });
+      inner.set("loop", {
+        id: `loop#${nextId++}`,
+        e: { k: "lit", value: null },
+        schema: LOOP_SCHEMA,
+        loopSlot: 0,
+      });
       return { env: inner, facts };
     },
     bind: (node, { env, facts }) => {
@@ -447,6 +490,9 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
 
   /** A part of a joined `class` attribute, null when its condition is false. */
   const classPart = (attr: Attr, env: Env, facts: Facts): Compiled => {
+    if (attr.when !== undefined && neverHolds(attr.when, env, facts)) {
+      return { e: { k: "lit", value: null }, schema: { type: "null" }, cost: 0 };
+    }
     const valueFacts = attr.when === undefined ? facts : withFacts(facts, attr.when, env);
     const value: Compiled =
       attr.value.kind === "static"
@@ -457,7 +503,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     return {
       e: { k: "cond", t: test.e, a: value.e, b: { k: "lit", value: null } },
       schema: value.schema,
-      cost: test.cost + value.cost,
+      cost: addBound(test.cost, value.cost),
     };
   };
 
@@ -474,11 +520,12 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         pushOp(
           out,
           { k: "cl", parts: parts.map((p) => p.e) },
-          parts.reduce((sum, p) => sum + p.cost, 0),
+          parts.reduce((sum, p) => addBound(sum, p.cost), 0),
         );
         continue;
       }
       const { when } = attr;
+      if (when !== undefined && neverHolds(when, env, facts)) continue;
       const valueFacts = when === undefined ? facts : withFacts(facts, when, env);
       const ops: Op[] = [];
       if (attr.value.kind === "static") {
@@ -539,21 +586,47 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         k: "co",
         parts: operands.map((o) => ({ e: o.e, esc: isHtml ? escapeOf(o.schema) : Escape.text })),
       },
-      operands.reduce((sum, o) => sum + o.cost, 0),
+      operands.reduce((sum, o) => addBound(sum, o.cost), 0),
     );
   };
 
   /**
-   * True for a condition on a value that is always null, such as a prop left at a `null`
-   * default: the condition never holds.
+   * True for a condition that can never hold because a checked value is always `null` (such as a
+   * prop left at a `null` default). Mirrors `guardsOf`/`isUnreached` in the checker.
    */
-  const neverHolds = (test: Expr, env: Env, facts: Facts): boolean => {
-    if (test.kind === "binary" && test.op === "and") {
-      return neverHolds(test.left, env, facts) || neverHolds(test.right, env, facts);
-    }
-    if (test.kind !== "path") return false;
-    const { schema } = compileExpr(test, env, facts);
+  const isAlwaysNull = (expr: Expr, env: Env, facts: Facts): boolean => {
+    if (expr.kind !== "path" && expr.kind !== "filter") return false;
+    const { schema } = compileExpr(expr, env, facts);
     return schema !== undefined && describe(schema).kind === "null";
+  };
+
+  const neverHolds = (test: Expr, env: Env, facts: Facts): boolean => {
+    if (test.kind === "binary") {
+      if (test.op === "and") {
+        return (
+          neverHolds(test.left, env, facts) ||
+          neverHolds(test.right, env, withFacts(facts, test.left, env))
+        );
+      }
+      if (test.op === "!=") {
+        if (test.right.kind === "literal" && test.right.value === null) {
+          return isAlwaysNull(test.left, env, facts);
+        }
+        if (test.left.kind === "literal" && test.left.value === null) {
+          return isAlwaysNull(test.right, env, facts);
+        }
+      }
+      if (test.op === "==") {
+        if (test.right.kind === "literal" && test.right.value !== null) {
+          return isAlwaysNull(test.left, env, facts);
+        }
+        if (test.left.kind === "literal" && test.left.value !== null) {
+          return isAlwaysNull(test.right, env, facts);
+        }
+      }
+      return false;
+    }
+    return isAlwaysNull(test, env, facts);
   };
 
   const compileNode = (node: Node, env: Env, facts: Facts, out: Op[]): void => {
@@ -591,7 +664,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         return;
       case "output": {
         if (isSlotOutput(node) && env.get(SLOT)?.slot === true) {
-          // The content is compiled with the names of the place it was written in.
+          // Compile slot content in the call site's environment and facts.
           const passed = content;
           if (passed === undefined) return;
           const around = inlining;
@@ -606,6 +679,18 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         if (node.expr.kind === "cond") {
           // Each branch is output as its own value, like an `if` block.
           const { expr } = node;
+          if (neverHolds(expr.test, env, facts)) {
+            if (expr.alternate !== undefined) {
+              compileNode({ ...node, expr: expr.alternate }, env, facts, out);
+            } else if (letDepth > 0) {
+              pushOp(out, { k: "bv", e: { k: "lit", value: null } }, 0);
+            } else if (base === "data") {
+              pushOp(out, { k: "dv", e: { k: "lit", value: null } }, 0);
+            } else if (base === "table") {
+              pushOp(out, { k: "cell", e: { k: "lit", value: null } }, 0);
+            }
+            return;
+          }
           const consequent: Op[] = [];
           const alternate: Op[] = [];
           const consequentFacts = withFacts(facts, expr.test, env);
@@ -715,11 +800,12 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
 
   const commonEnv = (): Map<string, Binding> => {
     const env = new Map<string, Binding>();
-    env.set(SLOT, { id: SLOT, e: { k: "lit", value: null }, schema: undefined, slot: true });
     for (const name of options.common ?? []) {
       const binding = rootEnv.get(name);
       if (binding !== undefined) env.set(name, binding);
     }
+    // `slot` is always reserved inside components, matching the checker.
+    env.set(SLOT, { id: SLOT, e: { k: "lit", value: null }, schema: undefined, slot: true });
     return env;
   };
 
@@ -745,7 +831,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
       pushOp(
         out,
         { k: "pc", name: node.tag, props: props.map(([name, value]) => [name, value.e]) },
-        props.reduce((sum, [, value]) => sum + value.cost, 0),
+        props.reduce((sum, [, value]) => addBound(sum, value.cost), 0),
       );
       return;
     }
@@ -761,8 +847,8 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     );
     const schemas = args.map((a) => a.schema);
     if (node.children.length > 0 && !inlining.has(definition.name)) {
-      // A placement with content writes the body out here, so `=slot` can output the content
-      // with the names of this place. Each placement gets its own slots for the props.
+      // Inline the component body at placements with slot content so `=slot` compiles in the
+      // call site's scope. Each placement gets its own slots for the props.
       const inner = commonEnv();
       definition.props.forEach((prop, i) => {
         const slot = slots++;
@@ -807,7 +893,12 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
         slotStart,
         slotEnd: slotStart,
         body: [],
-        depth: definition.depth ?? 1,
+        depth:
+          definition.depth === undefined
+            ? 1
+            : !(definition.depth > 0)
+              ? 0
+              : Math.min(32, Math.floor(definition.depth)),
       };
       components.push(placeholder);
       const body: Op[] = [];
@@ -822,7 +913,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     pushOp(
       out,
       { k: "call", c: index, args: args.map((a) => a.e) },
-      args.reduce((sum, a) => sum + a.cost, 0),
+      args.reduce((sum, a) => addBound(sum, a.cost), 0),
     );
   };
 
@@ -830,40 +921,80 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
   compileList(nodes, rootEnv, NO_FACTS, ops);
 
   /** Upper bound on operations when calling component `c` with `remaining` recursion depth. */
+  type CostResult = { readonly cost: number; readonly cyclic: boolean };
   const callMemo = new Map<string, number>();
-  const callCost = (c: number, remaining: number): number => {
-    if (remaining <= 0) return 0;
+  const callCost = (c: number, remaining: number, active: ReadonlySet<number>): CostResult => {
+    if (!(remaining > 0)) return { cost: 0, cyclic: false };
     const key = `${c}:${remaining}`;
     const memo = callMemo.get(key);
-    if (memo !== undefined) return memo;
+    if (memo !== undefined) return { cost: memo, cyclic: false };
     const component = components[c];
-    const cost =
-      component === undefined ? 0 : countMax(component.body, new Map([[c, remaining - 1]]));
-    callMemo.set(key, cost);
-    return cost;
+    if (component === undefined) return { cost: 0, cyclic: false };
+    const nextActive = active.has(c) ? active : new Set([...active, c]);
+    const result = countMax(component.body, c, remaining, nextActive);
+    // Cache all non-cyclic costs (including legitimate `Infinity` from unbounded lists) to avoid
+    // exponential blowup on diamond/recursive call graphs, while skipping cycle-induced `Infinity`.
+    if (!result.cyclic) callMemo.set(key, result.cost);
+    return result;
   };
 
-  const countMax = (list: readonly Op[], budgets: ReadonlyMap<number, number>): number => {
+  const countMax = (
+    list: readonly Op[],
+    current: number | undefined,
+    remaining: number,
+    active: ReadonlySet<number>,
+  ): CostResult => {
     let total = 0;
+    let cyclic = false;
     for (const op of list) {
-      total += 1;
+      total = addBound(total, 1);
       if (typeof op === "string") continue;
-      total += exprCost.get(op) ?? 0;
+      total = addBound(total, exprCost.get(op) ?? 0);
       if (op.k === "if") {
-        total += Math.max(countMax(op.consequent, budgets), countMax(op.alternate, budgets));
+        const c = countMax(op.consequent, current, remaining, active);
+        cyclic ||= c.cyclic;
+        if (!Number.isFinite(c.cost)) return { cost: Number.POSITIVE_INFINITY, cyclic };
+        const a = countMax(op.alternate, current, remaining, active);
+        cyclic ||= a.cyclic;
+        total = addBound(total, Math.max(c.cost, a.cost));
       }
       if (op.k === "each") {
-        // Count each iteration as one operation even when the body is empty.
-        const body = op.body.length === 0 ? 1 : countMax(op.body, budgets);
-        // A list with maxItems 0 never runs its body (avoid `0 * Infinity` producing NaN).
-        total += Math.max(op.max === 0 ? 0 : op.max * body, countMax(op.alternate, budgets));
+        // A list with maxItems 0 never runs its body (skip walking it so cycles inside dead bodies do not poison `cyclic`).
+        let loopCost = 0;
+        if (op.max !== 0) {
+          const b =
+            op.body.length === 0
+              ? { cost: 1, cyclic: false }
+              : countMax(op.body, current, remaining, active);
+          cyclic ||= b.cyclic;
+          loopCost = mulBound(op.max, b.cost);
+          if (!Number.isFinite(loopCost)) return { cost: Number.POSITIVE_INFINITY, cyclic };
+        }
+        const a = countMax(op.alternate, current, remaining, active);
+        cyclic ||= a.cyclic;
+        total = addBound(total, Math.max(loopCost, a.cost));
       }
-      if (op.k === "lb") total += countMax(op.body, budgets);
+      if (op.k === "lb") {
+        const b = countMax(op.body, current, remaining, active);
+        cyclic ||= b.cyclic;
+        total = addBound(total, b.cost);
+      }
       if (op.k === "call") {
-        total += callCost(op.c, budgets.get(op.c) ?? components[op.c]?.depth ?? 0);
+        if (op.c === current) {
+          const r = callCost(op.c, remaining - 1, active);
+          cyclic ||= r.cyclic;
+          total = addBound(total, r.cost);
+        } else if (active.has(op.c)) {
+          return { cost: Number.POSITIVE_INFINITY, cyclic: true };
+        } else {
+          const r = callCost(op.c, components[op.c]?.depth ?? 0, active);
+          cyclic ||= r.cyclic;
+          total = addBound(total, r.cost);
+        }
       }
+      if (!Number.isFinite(total)) return { cost: Number.POSITIVE_INFINITY, cyclic };
     }
-    return total;
+    return { cost: total, cyclic };
   };
 
   return {
@@ -872,7 +1003,7 @@ export const compile = (nodes: readonly Node[], options: CompileOptions): Progra
     ops,
     components,
     slots,
-    maxOps: countMax(ops, new Map()),
+    maxOps: countMax(ops, undefined, 0, new Set()).cost,
     ...(isHtml && security.customSchemes !== undefined ? { schemes: security.customSchemes } : {}),
     ...(format.base === "table" && security.formulas ? { formulas: true as const } : {}),
   };

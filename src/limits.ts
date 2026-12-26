@@ -29,6 +29,33 @@ export const PARSE_LIMITS = {
   exprNodes: 256,
 } as const;
 
+/** Number of UTF-16 code units per additional operation on string-scanning work. */
+export const STRING_OP_CHUNK = 1024;
+
+/** Additional operation count proportional to string length (0 for strings under 1,024 code units). */
+export const stringOps = (length: number): number => Math.floor(length / STRING_OP_CHUNK);
+
+/**
+ * Adds two operation or item bounds without allowing finite sums to overflow IEEE 754 `number`
+ * into `Infinity` (which is reserved for genuinely unbounded lists and cycles).
+ */
+export const addBound = (a: number, b: number): number => {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.POSITIVE_INFINITY;
+  const sum = a + b;
+  return Number.isFinite(sum) ? sum : Number.MAX_VALUE;
+};
+
+/**
+ * Multiplies two operation or item bounds (`0 * Infinity === 0`) without allowing finite products
+ * to overflow IEEE 754 `number` into `Infinity`.
+ */
+export const mulBound = (a: number, b: number): number => {
+  if (a === 0 || b === 0) return 0;
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.POSITIVE_INFINITY;
+  const prod = a * b;
+  return Number.isFinite(prod) ? prod : Number.MAX_VALUE;
+};
+
 /** Error thrown when a render limit is exceeded. `kind` is either `ops` or `output`. */
 export class RenderLimitError extends Error {
   readonly kind: "ops" | "output";

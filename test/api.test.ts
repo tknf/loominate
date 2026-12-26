@@ -53,7 +53,7 @@ describe("IR version", () => {
   test("a program of another IR version is rejected", () => {
     const stale: Program = { ...compileOf("p { }"), version: IR_VERSION + 1 };
     expect(() => render(stale, {})).toThrow(IrVersionError);
-    expect(() => render(stale, {})).toThrow("compile the template again");
+    expect(() => render(stale, {})).toThrow("recompile the template");
   });
 
   test("a stored program without a version is rejected", () => {

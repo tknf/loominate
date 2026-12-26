@@ -79,7 +79,7 @@ describe("an item of a list by its position", () => {
     (filter) => {
       const diagnostics = diagnosticsOf(`p { =tags | ${filter} ?? "-" }`);
       expect(diagnostics.map((d) => d.code)).toEqual(["filter/type"]);
-      expect(diagnostics[0]?.message).toContain("whole number from 1");
+      expect(diagnostics[0]?.message).toContain("1-based positive integer");
     },
   );
 
@@ -115,7 +115,7 @@ describe("brackets after a list", () => {
 
   test("a position that is not a number written in the template is not corrected", () => {
     const source = 'p { =tags[i] ?? "-" }';
-    expect(diagnosticsOf(source)[0]?.message).toContain("`[ ]` is not used");
+    expect(diagnosticsOf(source)[0]?.message).toContain("`[ ]` indexing is not supported");
     expect(fixTemplate(source)).toBe(source);
   });
 });

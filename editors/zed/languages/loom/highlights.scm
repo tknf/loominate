@@ -60,7 +60,7 @@
   "."
 ] @punctuation.delimiter
 
-; Elements, the rows and lines of the other formats, and placements of components.
+; Elements, table/text structural keywords (row, line), and component placements.
 ((tag_name) @tag
   (#not-match? @tag "^[A-Z]")
   (#not-any-of? @tag "row" "line"))

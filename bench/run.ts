@@ -23,11 +23,30 @@ const runWorkerd = async (): Promise<BenchResult[]> => {
   const child = spawn(
     "vp",
     ["exec", "wrangler", "dev", "--port", String(port), "--config", "bench/wrangler.jsonc"],
-    { cwd: new URL("../", import.meta.url), stdio: "ignore", detached: true },
+    {
+      cwd: new URL("../", import.meta.url),
+      stdio: ["ignore", "ignore", "pipe"],
+      detached: process.platform !== "win32",
+    },
   );
   const { pid } = child;
+  let stderr = "";
+  let exitReason: string | undefined;
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString("utf8")).slice(-4000);
+  });
+  child.on("error", (err) => {
+    exitReason = `wrangler dev failed to start: ${err.message}`;
+  });
+  child.on("exit", (code, signal) => {
+    exitReason = `wrangler dev exited early (${signal ?? `code ${code ?? "unknown"}`})`;
+  });
   try {
     for (let i = 0; i < 120; i++) {
+      if (exitReason !== undefined) {
+        const detail = stderr.trim();
+        throw new Error(detail === "" ? exitReason : `${exitReason}\n${detail}`);
+      }
       let body: unknown;
       try {
         const response = await fetch(`http://127.0.0.1:${port}/`, {
@@ -44,8 +63,14 @@ const runWorkerd = async (): Promise<BenchResult[]> => {
     }
     throw new Error("could not connect to wrangler dev");
   } finally {
-    // Signal the process group, so wrangler and workerd started by vp also exit.
-    if (pid !== undefined) process.kill(-pid);
+    // Signal the process group on POSIX so wrangler and workerd started by vp also exit.
+    if (pid !== undefined && exitReason === undefined) {
+      try {
+        process.kill(process.platform === "win32" ? pid : -pid);
+      } catch {
+        // Process already exited.
+      }
+    }
   }
 };
 

@@ -1,19 +1,19 @@
 import { RenderLimitError } from "./limits.ts";
 import { ownValue } from "./own.ts";
 
-/** The names of the forms of a message that depends on a count. */
+/** CLDR plural category names for count-dependent messages. */
 export const PLURAL_FORMS = ["zero", "one", "two", "few", "many", "other"] as const;
 
-/** A message with one text for each form of a count. `other` is the text of every other count. */
+/** Plural forms for a count-dependent message. `other` is the required fallback form. */
 export type PluralMessage = Readonly<Partial<Record<(typeof PLURAL_FORMS)[number], string>>>;
 
-/** A message: a text, or the texts of a message that depends on a count. */
+/** A localized message: either a plain string or a plural forms object. */
 export type Message = string | PluralMessage;
 
-/** Messages by key, in any one language. */
+/** Localized messages keyed by message ID in a single reference language. */
 export type Messages = Readonly<Record<string, Message>>;
 
-/** The form of a count where the platform gives no rule: `zero` for 0 and `one` for 1. */
+/** Default plural category rule when no custom `plural` function is provided: 0 is `zero`, 1 is `one`, others are `other`. */
 export const defaultPlural = (count: number): string =>
   count === 0 ? "zero" : count === 1 ? "one" : "other";
 
@@ -21,8 +21,8 @@ const isForms = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null;
 
 /**
- * Returns the text of a message. A message that depends on a count gives the form `plural` names
- * for the count, or `other` when it has no such form or the count is not a number.
+ * Resolves a message to a string. For plural messages, selects the category returned by `plural`
+ * for `count`, falling back to `other` if that category is absent or `count` is not a number.
  */
 export const messageText = (
   message: unknown,
@@ -37,7 +37,7 @@ export const messageText = (
   return typeof chosen === "string" ? chosen : undefined;
 };
 
-/** Returns the placeholders of every form of a message, each once. */
+/** Returns all unique placeholder names across every form of a message. */
 export const messagePlaceholders = (message: Message): string[] =>
   typeof message === "string"
     ? placeholdersOf(message)
@@ -49,10 +49,10 @@ export const messagePlaceholders = (message: Message): string[] =>
         ),
       ];
 
-/** A placeholder in a message: a name in braces, such as `{count}`. */
+/** Placeholder syntax inside a message string, such as `{count}`. */
 const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
-/** Returns the names of the placeholders in a message, each once, in order of first appearance. */
+/** Returns unique placeholder names in a message string, in order of first appearance. */
 export const placeholdersOf = (message: string): string[] => {
   const names = new Set<string>();
   for (const match of message.matchAll(PLACEHOLDER)) {
@@ -63,9 +63,9 @@ export const placeholdersOf = (message: string): string[] => {
 };
 
 /**
- * Replaces each placeholder that has a value with that value. A placeholder without a value stays
- * as written, and a value is never scanned for placeholders. Computes the length first and aborts
- * before building a string over the output limit.
+ * Replaces each placeholder present in `values` with its corresponding string. Placeholders
+ * without a value remain verbatim, and replacement values are never re-scanned for placeholders.
+ * Checks total output length before building the resulting string.
  */
 export const fillMessage = (
   message: string,

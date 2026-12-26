@@ -1,7 +1,7 @@
-// With "HTML rules: Off", a template writes a whole page:
-// style, script, link, meta, a style attribute, tel: links, and files of other servers.
-// """ writes text as it is, and `| json` writes a value as JSON inside a script.
-// Switch "HTML rules" to Default to see what a platform refuses from untrusted authors.
+// With "Security rules: Off", a template can render a complete page:
+// style, script, link, meta, style attributes, tel: links, and external resources.
+// """ outputs text verbatim, and `| json` serializes a value as JSON inside a script.
+// Switch "Security rules" to Default to see what is disallowed for untrusted authors.
 let listing = object {
   "@context": "https://schema.org"
   "@type": "ItemList"

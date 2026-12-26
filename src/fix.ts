@@ -1,17 +1,21 @@
 import type { BaseForm, Diagnostic } from "./ast.ts";
 import { parse } from "./parse.ts";
 
-/** Passes of `fixTemplate`. One pass corrects at most one problem of each expression. */
+/** Maximum passes of `fixTemplate`. Each pass fixes at most one issue per expression. */
 const MAX_PASSES = 50;
 
 /**
- * Applies the fixes of the given diagnostics to the source they were reported in. A fix that
- * overlaps one already applied, or whose offsets are not whole numbers inside the source, is left
- * out.
+ * Applies diagnostic fixes matching `file` (default `undefined`, the main template) to `source`.
+ * Skips diagnostics from other files, overlapping fixes, duplicate zero-width insertions at the
+ * same offset, and fixes with out-of-range offsets.
  */
-export const applyFixes = (source: string, diagnostics: readonly Diagnostic[]): string => {
+export const applyFixes = (
+  source: string,
+  diagnostics: readonly Diagnostic[],
+  file?: string,
+): string => {
   const fixes = diagnostics
-    .flatMap((d) => (d.fix === undefined ? [] : [d.fix]))
+    .flatMap((d) => (d.fix === undefined || d.loc.file !== file ? [] : [d.fix]))
     .filter(
       (fix) =>
         Number.isInteger(fix.start) &&
@@ -23,19 +27,21 @@ export const applyFixes = (source: string, diagnostics: readonly Diagnostic[]): 
     .toSorted((a, b) => a.start - b.start || a.end - b.end);
   let out = "";
   let at = 0;
+  let lastInsert = -1;
   for (const fix of fixes) {
     if (fix.start < at) continue;
+    if (fix.start === fix.end && fix.start === lastInsert) continue;
     out += source.slice(at, fix.start) + fix.text;
     at = fix.end;
+    lastInsert = fix.start === fix.end ? fix.start : -1;
   }
   return out + source.slice(at);
 };
 
 /**
- * Corrects the problems of a template that have one certain correction, such as `&&` for `and`.
- * A correction can uncover the next problem of the same expression, so the template is parsed
- * again after each pass, for a bounded number of passes. `base` is the base shape of the format
- * the template is written for, because the problems of a template depend on it.
+ * Applies unambiguous auto-fixes (such as `&&` to `and`) to a template. Re-parses after each pass
+ * up to a bounded number of passes so chained fixes in the same expression are all applied.
+ * `base` specifies the format base shape (`"tree"`, `"data"`, `"table"`, or `"text"`).
  */
 export const fixTemplate = (source: string, base: BaseForm = "tree"): string => {
   let current = source;

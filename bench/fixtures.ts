@@ -2,7 +2,7 @@ import type { PlatformComponent } from "../src/index.ts";
 import type { PlatformRenderer } from "../src/index.ts";
 import type { JsonSchema } from "../src/index.ts";
 
-/** Page types for the fictional bookstore platform used in the PoC. */
+/** Page fixtures for the sample bookstore benchmark. */
 export type PageFixture = {
   readonly schema: JsonSchema;
   readonly data: unknown;

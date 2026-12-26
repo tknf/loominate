@@ -20,18 +20,15 @@ import {
 } from "./expr.ts";
 import { parseElementHead } from "./parse-inline.ts";
 import { FOREIGN_REPLACEMENTS, FOREIGN_WORDS } from "./hints.ts";
+import { isComponentTag } from "./html.ts";
 import { PARSE_LIMITS } from "./limits.ts";
 import { ownValue } from "./own.ts";
-import { createLocator, lineEnd } from "./source.ts";
+import { createLocator, isIdentPart, isIdentStart, lineEnd } from "./source.ts";
 
 /** Maximum allowed recursion depth for components, matching the default nesting limit. */
 const MAX_DEPTH = 32;
 
-/**
- * Parses syntax G. Element children are enclosed in `{` and `}`, strings in `"`,
- * and value outputs are written as `=expr`.
- */
-/** The structure nodes each base form accepts, besides element heads in the tree form. */
+/** Structure keywords accepted by each base shape, besides element heads in tree formats. */
 const STRUCTS: Readonly<Record<BaseForm, readonly StructType[]>> = {
   tree: [],
   data: ["object", "array"],
@@ -39,6 +36,10 @@ const STRUCTS: Readonly<Record<BaseForm, readonly StructType[]>> = {
   text: ["line"],
 };
 
+/**
+ * Parses a Loominate template. Element children are enclosed in `{` and `}`, strings in `"`,
+ * and value outputs are written as `=expr`.
+ */
 export const parseG = (source: string, base: BaseForm = "tree", file?: string): ParseResult => {
   const locate = createLocator(source, file);
   const diagnostics: Diagnostic[] = [];
@@ -95,15 +96,40 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
   const wordAt = (word: string): boolean =>
     source.startsWith(word, pos) && /[\s({]/.test(source[pos + word.length] ?? "");
 
-  /** Offset after `close` when it comes on the line of `from`, otherwise `fallback`. */
+  /** Cached next occurrence of a delimiter token (`source.length` when absent) to keep error recovery O(N). */
+  const nextToken = new Map<string, number>();
+  const nextOccurrence = (token: string, from: number): number => {
+    let at = nextToken.get(token);
+    if (at === undefined || at < from) {
+      const found = source.indexOf(token, from);
+      at = found === -1 ? source.length : found;
+      nextToken.set(token, at);
+    }
+    return at;
+  };
+  const lineEndAt = (from: number): number => nextOccurrence("\n", from);
+
+  /** Returns the offset after `close` if it appears on the same line as `from`, otherwise `fallback`. */
   const afterOnLine = (close: string, from: number, fallback: number): number => {
-    const at = source.indexOf(close, from);
-    return at === -1 || at > lineEnd(source, from) ? fallback : at + close.length;
+    const at = nextOccurrence(close, from);
+    if (at === source.length) return fallback;
+    return at > lineEndAt(from) ? fallback : at + close.length;
+  };
+
+  /** Advances past a failed expression without swallowing enclosing block braces. */
+  const recoverExpr = (end: number): void => {
+    const ch = source[end];
+    pos = ch === undefined || ch === "}" || ch === "{" ? end : end + 1;
+  };
+  /** Advances past a failed default expression without swallowing prop-list delimiters. */
+  const recoverPropExpr = (end: number): void => {
+    const ch = source[end];
+    pos = ch === undefined || ch === ")" || ch === "," || ch === "{" || ch === "}" ? end : end + 1;
   };
 
   /**
-   * Recognizes syntax of other languages at the current position. Returns the way to write the
-   * same here and the offset to continue from, or `undefined` for anything else.
+   * Recognizes syntax from other template languages, PHP, or JavaScript at the current position.
+   * Returns the Loominate equivalent and the offset to resume from, or `undefined`.
    */
   const foreignAt = ():
     | { readonly message: string; readonly end: number; readonly fix?: Fix }
@@ -111,10 +137,10 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
     if (source.startsWith("<!--", pos) || source.startsWith("/*", pos)) {
       const open = source.startsWith("<!--", pos) ? "<!--" : "/*";
       const close = open === "<!--" ? "-->" : "*/";
-      const at = source.indexOf(close, pos);
+      const at = source.indexOf(close, pos + open.length);
       const end = at === -1 ? source.length : at + close.length;
       const lineStop = lineEnd(source, pos);
-      // A comment on one line with nothing after it becomes a `//` comment as it is.
+      // A single-line comment with nothing following it on the line converts cleanly to `//`.
       const whole = at !== -1 && end <= lineStop && source.slice(end, lineStop).trim() === "";
       const text = whole ? source.slice(pos + open.length, at).trim() : "";
       return {
@@ -174,12 +200,12 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
     if (source[p] !== " " && source[p] !== "\t") return undefined;
     while (source[p] === " " || source[p] === "\t") p++;
     if (!/[A-Za-z0-9_"$(!]/.test(source[p] ?? "")) return undefined;
-    const brace = source.indexOf("{", p);
-    const end = lineEnd(source, p);
+    const brace = nextOccurrence("{", p);
+    const end = lineEndAt(p);
     const replacement = ownValue(FOREIGN_REPLACEMENTS, match[0]);
     return {
       message: `\`${match[0]}\` is not used; ${hint}`,
-      end: brace !== -1 && brace < end ? brace : end,
+      end: brace < end ? brace : end,
       ...(replacement === undefined
         ? {}
         : { fix: { start: pos, end: pos + match[0].length, text: replacement } }),
@@ -209,7 +235,7 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
     const result = parseExpr(source, pos + 2, locate);
     if (!result.ok) {
       diagnostics.push(result.diagnostic);
-      pos = result.end + 1;
+      recoverExpr(result.end);
       return undefined;
     }
     pos = result.end;
@@ -245,8 +271,8 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
   const structAt = (): StructType | undefined => STRUCTS[form()].find((type) => wordAt(type));
 
   /**
-   * Parses the props of a component definition, such as `(title, tone = "plain")`, when the
-   * current position is at `(`. A prop may have a default, which must be a literal.
+   * Parses component prop definitions, such as `(title, tone = "plain")`, starting at `(`.
+   * Default values must be literals.
    */
   const parseProps = (): {
     readonly props: string[];
@@ -260,31 +286,58 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
       skipWs();
       const c = source[pos];
       if (c === undefined) {
-        report("syntax/block", "expected `)` after the props of the component", pos);
+        report("syntax/block", "expected `)` after component props", pos);
         break;
       }
-      pos++;
-      if (c === ")") break;
-      if (c === ",") continue;
-      const begin = pos - 1;
-      while (pos < source.length && !/[,)=]/.test(source[pos] ?? "")) pos++;
+      if (c === ")") {
+        pos++;
+        break;
+      }
+      if (c === ",") {
+        pos++;
+        continue;
+      }
+      const begin = pos;
+      if (isIdentStart(c)) {
+        while (isIdentPart(source[pos])) pos++;
+      } else {
+        while (
+          pos < source.length &&
+          !/[,)=\s]/.test(source[pos] ?? "") &&
+          !source.startsWith("//", pos)
+        ) {
+          pos++;
+        }
+      }
       const name = source.slice(begin, pos).trim();
       if (name !== "") props.push(name);
-      if (source[pos] !== "=") continue;
-      const result = parseExpr(source, pos + 1, locate);
-      if (!result.ok) {
-        diagnostics.push(result.diagnostic);
-        pos = result.end + 1;
-      } else {
-        pos = result.end;
-        if (result.expr.kind === "literal") defaults.push({ name, value: result.expr.value });
-        else {
-          report(
-            "syntax/default",
-            `the default of prop \`${name}\` must be a string without embedded values, a number, \`true\`, \`false\`, or \`null\``,
-            begin,
-          );
+      skipWs();
+      if (source[pos] === "=") {
+        if (name === "") {
+          report("syntax/component", "expected a prop name before `=`", begin);
         }
+        const result = parseExpr(source, pos + 1, locate);
+        if (!result.ok) {
+          diagnostics.push(result.diagnostic);
+          recoverPropExpr(result.end);
+        } else {
+          pos = result.end;
+          if (name === "") {
+            // Error already reported above; skip recording a nameless default.
+          } else if (result.expr.kind === "literal") {
+            defaults.push({ name, value: result.expr.value });
+          } else {
+            report(
+              "syntax/default",
+              `default value for prop \`${name}\` must be a plain string, number, \`true\`, \`false\`, or \`null\``,
+              begin,
+            );
+          }
+        }
+        skipWs();
+      }
+      if (source[pos] !== undefined && source[pos] !== "," && source[pos] !== ")") {
+        report("syntax/component", "component props must be separated by commas", pos);
       }
     }
     return { props, defaults };
@@ -298,7 +351,7 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
       const result = parseExpr(source, pos + 1, locate);
       if (!result.ok) {
         diagnostics.push(result.diagnostic);
-        pos = result.end + 1;
+        recoverExpr(result.end);
         return undefined;
       }
       pos = result.end;
@@ -369,7 +422,7 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
         const result = parseExpr(source, pos + 1, locate);
         if (!result.ok) {
           diagnostics.push(result.diagnostic);
-          pos = result.end + 1;
+          recoverExpr(result.end);
           continue;
         }
         nodes.push({ kind: "output", expr: result.expr, loc });
@@ -404,7 +457,7 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
             pos = result.end;
           } else {
             diagnostics.push(result.diagnostic);
-            pos = result.end + 1;
+            recoverExpr(result.end);
           }
         }
         letDepth--;
@@ -447,7 +500,7 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
           const result = parseExpr(source, listStart, locate);
           if (!result.ok) {
             diagnostics.push(result.diagnostic);
-            pos = result.end + 1;
+            recoverExpr(result.end);
             continue;
           }
           list = result.expr;
@@ -528,12 +581,12 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
           pos++;
           continue;
         }
-        if (form() !== "tree" && !/^[A-Z]/.test(head.tag)) {
+        if (form() !== "tree" && !isComponentTag(head.tag)) {
           report(
             "syntax/item",
             letDepth > 0
-              ? `a \`let\` value cannot contain elements; \`${head.tag}\` is not available`
-              : `the ${base} form has no elements; \`${head.tag}\` is not available`,
+              ? `a \`let\` value cannot contain elements (\`${head.tag}\`)`
+              : `elements are not allowed in ${base} formats (\`${head.tag}\`)`,
             pos,
           );
         }

@@ -34,11 +34,11 @@ export type CExpr =
   /** Inline `if`: `a` when `t` is truthy, otherwise `b`. */
   | { readonly k: "cond"; readonly t: CExpr; readonly a: CExpr; readonly b: CExpr };
 
-/** Output escape mode. */
 /**
- * `urlList` checks every URL in attributes that accept multiple URLs, such as `srcset`.
- * `css` checks `url()` in attributes parsed as CSS values, such as SVG `fill`.
- * `script` escapes JSON for the text of a `script` element.
+ * Output escape mode:
+ * - `urlList`: validates every URL in multi-URL attributes such as `srcset`.
+ * - `css`: validates `url()` in CSS-valued attributes such as SVG `fill`.
+ * - `script`: escapes JSON for safe embedding inside a `<script>` element.
  */
 export const Escape = { text: 0, attr: 1, url: 2, html: 3, urlList: 4, css: 5, script: 6 } as const;
 export type Escape = (typeof Escape)[keyof typeof Escape];
@@ -138,37 +138,33 @@ export type ComponentProgram = {
  */
 export const IR_VERSION = 4;
 
-/** Error thrown when a program was compiled for another IR version. Compile the template again. */
+/** Error thrown when a program was compiled for a different IR version. Recompile the template. */
 export class IrVersionError extends Error {
   readonly version: unknown;
   constructor(version: unknown) {
     super(
-      `the program has IR version ${String(version)}, but this engine renders version ${IR_VERSION}; compile the template again`,
+      `the program has IR version ${String(version)}, but this engine renders version ${IR_VERSION}; recompile the template`,
     );
     this.version = version;
   }
 }
 
 export type Program = {
-  /** The IR version the program was compiled for (`IR_VERSION`). */
+  /** IR version the program was compiled for (`IR_VERSION`). */
   readonly version: number;
-  /** The name of the output format. The engine looks up its functions when rendering. */
+  /** Name of the output format resolved at render time. */
   readonly format: string;
   readonly ops: readonly Op[];
   readonly components: readonly ComponentProgram[];
   /** Total number of slots. */
   readonly slots: number;
   /**
-   * Maximum operation count computed from the schema's `maxItems`. `Infinity` when the template
-   * goes through a list without `maxItems` or was checked without a schema; JSON writes that as
-   * `null`.
+   * Static upper bound on operation count from `maxItems`. `Infinity` when the template iterates
+   * over an unbounded list or was compiled without a schema (serialized as `null` in JSON).
    */
   readonly maxOps: number;
-  /**
-   * The URL schemes a value of a URL attribute may have, in lowercase, when the platform set
-   * them. Without it, the default schemes apply.
-   */
+  /** Lowercase allowed URL schemes when customized by the platform; omitted for defaults. */
   readonly schemes?: readonly string[];
-  /** True when a cell of a table format is written as it is, even where it starts a formula. */
+  /** True when table-format cells are output verbatim without spreadsheet formula prefixing. */
   readonly formulas?: true;
 };

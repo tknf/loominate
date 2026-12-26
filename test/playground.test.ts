@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, test } from "vite-plus/test";
 import {
   checkTemplate,
@@ -86,4 +88,18 @@ describe("the examples of the playground", () => {
       expect(diagnostics.some((d) => d.fix !== undefined)).toBe(true);
     },
   );
+
+  test("playground bundle safely escapes embedded scripts and keeps iframe sandboxed", () => {
+    const root = join(import.meta.dirname, "..");
+    execFileSync("vp", ["run", "playground"], { cwd: root, stdio: "pipe" });
+    const html = readFileSync(join(root, "playground/dist/index.html"), "utf8");
+    expect(html).toContain('<iframe class="pane" id="preview" sandbox=""');
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
+    expect(scripts.length).toBe(2);
+    expect((html.match(/<\/script/gi) ?? []).length).toBe(2);
+    for (const [, body] of scripts) {
+      expect(body).not.toMatch(/<\/script/i);
+      expect(body).not.toContain("<!--");
+    }
+  });
 });

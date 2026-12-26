@@ -13,6 +13,7 @@ export const URL_ATTRIBUTES: ReadonlySet<string> = new Set([
   "xlink:href",
   "src",
   "srcset",
+  "imagesrcset",
   "action",
   "formaction",
   "poster",
@@ -29,9 +30,10 @@ export const URL_ATTRIBUTES: ReadonlySet<string> = new Set([
   "attributionsrc",
 ]);
 
-/** Attributes that can contain multiple URLs. `srcset` uses comma-separated candidates and `ping` uses whitespace-separated URLs. */
+/** Attributes that can contain multiple URLs. `srcset` and `imagesrcset` use comma-separated candidates and `ping` uses whitespace-separated URLs. */
 export const URL_LIST_ATTRIBUTES: ReadonlySet<string> = new Set([
   "srcset",
+  "imagesrcset",
   "ping",
   "attributionsrc",
 ]);
@@ -114,25 +116,61 @@ export const normalizeUrl = (url: string): string => {
   return out;
 };
 
+const isUrlSeparator = (value: string, index: number): boolean => {
+  const code = value.charCodeAt(index);
+  if (code === 0x2c) return true; // `,`
+  if (code <= 0x20) return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  return code >= 0xa0 && /\s/.test(value[index] ?? "");
+};
+
+/**
+ * Tests every normalized URL part in-place without allocating intermediate split/filter arrays,
+ * failing fast on the first part that does not satisfy `predicate`. When `onBatch` is provided,
+ * invokes it once every 8 parts beyond the first 32 so huge multi-URL lists abort mid-scan.
+ */
+const everyUrlPart = (
+  value: string,
+  list: boolean,
+  predicate: (part: string) => boolean,
+  onBatch?: () => void,
+): boolean => {
+  if (!list) return predicate(normalizeUrl(value));
+  const length = value.length;
+  let i = 0;
+  let parts = 0;
+  while (i < length) {
+    while (i < length && isUrlSeparator(value, i)) i++;
+    if (i >= length) break;
+    const start = i;
+    while (i < length && !isUrlSeparator(value, i)) i++;
+    parts++;
+    if (parts > 32 && (parts & 7) === 0) onBatch?.();
+    if (!predicate(normalizeUrl(value.slice(start, i)))) return false;
+  }
+  return true;
+};
+
 /**
  * Return normalized URL parts to validate. Multi-URL attributes are split on whitespace and commas.
  * Descriptors like widths are also checked as relative URLs, which does not change the result.
  */
-export const urlParts = (value: string, list: boolean): readonly string[] =>
-  list
-    ? value
-        .split(/[\s,]+/)
-        .filter((part) => part !== "")
-        .map(normalizeUrl)
-    : [normalizeUrl(value)];
+export const urlParts = (value: string, list: boolean): readonly string[] => {
+  if (!list) return [normalizeUrl(value)];
+  const parts: string[] = [];
+  everyUrlPart(value, true, (part) => {
+    parts.push(part);
+    return true;
+  });
+  return parts;
+};
 
-/** Return true if every URL in the value uses an allowed scheme or is a relative URL. */
 /** Tests a normalized URL with `SAFE_URL`. The common `https:` and `/` prefixes skip the regex. */
 const isSafeUrlPart = (url: string): boolean =>
   url.startsWith("https:") || url.startsWith("/") || SAFE_URL.test(url);
 
-export const isSafeUrl = (value: string, list: boolean): boolean =>
-  list ? urlParts(value, list).every(isSafeUrlPart) : isSafeUrlPart(normalizeUrl(value));
+/** Return true if every URL in the value uses an allowed scheme or is a relative URL. */
+export const isSafeUrl = (value: string, list: boolean, onBatch?: () => void): boolean =>
+  everyUrlPart(value, list, isSafeUrlPart, onBatch);
 
 /** The scheme of a normalized URL in lowercase, or `undefined` for a URL without a scheme. */
 export const schemeOf = (url: string): string | undefined => {
@@ -140,9 +178,22 @@ export const schemeOf = (url: string): string | undefined => {
   return match === null ? undefined : (match[1] ?? "").toLowerCase();
 };
 
-/** Returns true if every URL in the value has one of the schemes or no scheme. */
-export const hasSchemeOf = (value: string, list: boolean, schemes: ReadonlySet<string>): boolean =>
-  urlParts(value, list).every((url) => {
-    const scheme = schemeOf(url);
-    return scheme === undefined || schemes.has(scheme);
-  });
+/** Returns true if every URL in the value uses one of the allowed schemes or is a relative URL. */
+export const hasSchemeOf = (
+  value: string,
+  list: boolean,
+  schemes: ReadonlySet<string>,
+  onBatch?: () => void,
+): boolean =>
+  everyUrlPart(
+    value,
+    list,
+    (url) => {
+      const scheme = schemeOf(url);
+      if (scheme !== undefined) return schemes.has(scheme);
+      // Reject protocol-relative URLs (`//example.com`) when neither `http` nor `https` is allowed.
+      if (url.startsWith("//") && !schemes.has("http") && !schemes.has("https")) return false;
+      return true;
+    },
+    onBatch,
+  );

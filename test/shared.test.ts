@@ -139,7 +139,7 @@ describe("shared components", () => {
   test("an unknown component is reported with the closest shared name", () => {
     const diagnostics = diagnosticsOf("Heade(title=title)\nHeader(title=title)");
     expect(diagnostics.map((d) => d.code)).toEqual(["component/unknown"]);
-    expect(diagnostics[0]?.message).toContain("did you mean Header?");
+    expect(diagnostics[0]?.message).toContain("did you mean `Header`?");
   });
 
   test("a recursive shared component keeps its depth limit", () => {

@@ -85,7 +85,7 @@ export type Attr = {
 };
 
 /**
- * AST shared by the four syntaxes.
+ * AST shared by all four base shapes (tree, data, table, and text).
  * Elements whose tag starts with an uppercase letter represent component placements.
  * A `template` element renders only its children.
  */
@@ -153,27 +153,26 @@ export type Node =
       readonly loc: Loc;
     };
 
-/** Diagnostic returned by the parser and checker. */
 /**
- * The one certain correction of a problem: the text from `start` to `end` becomes `text`. The
- * offsets count UTF-16 code units in the source the diagnostic is in.
+ * An unambiguous auto-fix for a diagnostic: replaces UTF-16 offsets `[start, end)` in the source
+ * where the diagnostic was reported with `text`.
  */
 export type Fix = { readonly start: number; readonly end: number; readonly text: string };
 
 /**
- * A guess at what the author meant, such as the closest known name: the `length` UTF-16 code
- * units at `loc` may become `text`. A tool offers it for the author to choose and never applies
- * it on its own.
+ * A best-guess replacement (such as a closest known identifier): replaces `length` UTF-16 code
+ * units starting at `loc` with `text`. Tools offer it for user selection rather than auto-applying.
  */
 export type Suggestion = { readonly loc: Loc; readonly length: number; readonly text: string };
 
+/** Diagnostic returned by the parser and checker. */
 export type Diagnostic = {
   readonly code: string;
   readonly message: string;
   readonly loc: Loc;
-  /** Present when the problem has one certain correction. */
+  /** Present when the problem has a single unambiguous auto-fix. */
   readonly fix?: Fix;
-  /** Present when the message names a closest known name. */
+  /** Present when the message suggests a closest known identifier. */
   readonly suggestion?: Suggestion;
 };
 

@@ -30,7 +30,7 @@ import { startLanguageServer } from "./lsp.ts";
 
 const USAGE = `Usage:
   loominate check [--config <file>] [--fix] [--json]
-  loominate check <file> [--schema <schema.json>] [--format <name>] [--common <a,b>]
+  loominate check <file> ... [--schema <schema.json>] [--format <name>] [--common <a,b>]
                   [--shared <a.loom,b.loom>] [--messages <messages.json>] [--fix] [--json]
   loominate render <file> --data <data.json> [--config <file>]
   loominate render <file> --data <data.json> [--schema <schema.json>] [--format <name>]
@@ -39,17 +39,18 @@ const USAGE = `Usage:
   loominate lsp [--config <file>]
 
 The first form checks every template listed in ${CONFIG_FILE}. With --json, the output
-includes the syntax tree and the diagnostics of each file. With --fix, problems that have one
-certain correction, such as \`&&\` for \`and\`, are corrected in the files before the check.
-The second form checks the given files; without --schema, they read any name from the data.
+includes the syntax tree and diagnostics for each file. With --fix, unambiguous syntax issues
+(such as \`&&\` instead of \`and\`) are fixed in place before checking. The second form checks
+the given files; without --schema, templates are checked without field or type validation.
 
-render checks one template and writes its output for the data of a JSON file. Without --schema,
-the template takes the view that lists it in ${CONFIG_FILE}, or, when there is no such file and
-no --config, it reads any name from the data. Data that does not match the schema is reported
-and nothing is rendered. Platform components write nothing.
+render checks a template and writes the rendered output using data from a JSON file. Without
+view flags (--schema, --format, --common, --shared, --messages), it uses the matching view in
+${CONFIG_FILE}, or renders without a schema if no config file exists and --config is omitted.
+If the data fails schema validation, errors are printed to stderr and nothing is rendered.
+Platform components produce no output.
 
 fmt formats the given files, or every template and shared file listed in ${CONFIG_FILE}.
-With --check, it changes nothing and exits with 1 if a file is not formatted.`;
+With --check, it makes no changes and exits with 1 if any file is not formatted.`;
 
 type FileResult = {
   readonly file: string;
@@ -109,7 +110,7 @@ type ViewFlags = {
   readonly messages?: string;
 };
 
-/** The view the command line describes for the given files. */
+/** Builds a `ResolvedView` from CLI flags for the given template files. */
 const viewOf = async (files: readonly string[], flags: ViewFlags): Promise<ResolvedView> => {
   const list = (value: string | undefined): string[] =>
     (value ?? "").split(",").filter((item) => item !== "");
@@ -129,15 +130,22 @@ const viewOf = async (files: readonly string[], flags: ViewFlags): Promise<Resol
   };
 };
 
-/** The base shape of the format of a view. The command knows the built-in formats only. */
+const hasViewFlags = (flags: ViewFlags): boolean =>
+  flags.schema !== undefined ||
+  flags.format !== undefined ||
+  flags.common !== undefined ||
+  flags.shared !== undefined ||
+  flags.messages !== undefined;
+
+/** Base shape for a view's format. The CLI supports built-in formats only. */
 const baseOfView = (view: ResolvedView): BaseForm => {
   const name = view.options.format ?? "html";
   return (Object.hasOwn(BUILTIN_FORMATS, name) ? BUILTIN_FORMATS[name]?.base : undefined) ?? "tree";
 };
 
 /**
- * Corrects the problems that have one certain correction, in the templates and shared files of
- * the views, and returns the number of files changed.
+ * Applies unambiguous auto-fixes to all templates and shared files across `views`, returning
+ * the number of modified files.
  */
 const fixFiles = async (views: readonly ResolvedView[]): Promise<number> => {
   let changed = 0;
@@ -178,8 +186,13 @@ const runCheck = async (args: readonly string[]): Promise<number> => {
     process.stdout.write(`${USAGE}\n`);
     return 0;
   }
-  if (positionals.length === 0 && values.schema !== undefined) {
-    throw new Error("--schema takes the files to check");
+  if (positionals.length === 0 && hasViewFlags(values)) {
+    throw new Error(
+      "--schema, --format, --common, --shared, and --messages require one or more template files",
+    );
+  }
+  if (positionals.length > 0 && values.config !== undefined) {
+    throw new Error("--config cannot be combined with template file arguments");
   }
   const load = async (): Promise<readonly ResolvedView[]> =>
     positionals.length === 0
@@ -201,8 +214,9 @@ const runCheck = async (args: readonly string[]): Promise<number> => {
 };
 
 /**
- * Renders one template with the data of a JSON file and writes the output. The view comes from
- * `--schema`, or from the configuration file that lists the template.
+ * Renders one template with data from a JSON file and writes the output. View options come from
+ * standalone flags (`--schema`, `--format`, `--common`, `--shared`, `--messages`), from
+ * `loominate.config.json` when it lists the template, or fall back to schemaless HTML rendering.
  */
 const runRender = async (args: readonly string[]): Promise<number> => {
   const { values, positionals } = parseArgs({
@@ -224,13 +238,21 @@ const runRender = async (args: readonly string[]): Promise<number> => {
     return 0;
   }
   const [name, ...rest] = positionals;
-  if (name === undefined || rest.length > 0) throw new Error("render takes one template file");
+  if (name === undefined || rest.length > 0) {
+    throw new Error("render requires exactly one template file");
+  }
   if (values.data === undefined) throw new Error("--data is required");
+  const viewFlags = hasViewFlags(values);
+  if (values.config !== undefined && viewFlags) {
+    throw new Error(
+      "--config cannot be combined with --schema, --format, --common, --shared, or --messages",
+    );
+  }
   const file = resolve(name);
   let view: ResolvedView | undefined;
   const configPath = resolve(values.config ?? CONFIG_FILE);
   const configured =
-    values.schema === undefined &&
+    !viewFlags &&
     (values.config !== undefined ||
       (await access(configPath).then(
         () => true,
@@ -240,7 +262,7 @@ const runRender = async (args: readonly string[]): Promise<number> => {
     view = (await loadConfig(configPath)).find((candidate) => candidate.files.includes(file));
     if (view === undefined) {
       throw new Error(
-        `${name} is not listed in ${relative(process.cwd(), configPath)}; pass --schema`,
+        `${name} is not listed in ${relative(process.cwd(), configPath)}; pass --schema or another view flag`,
       );
     }
   } else {
@@ -252,7 +274,7 @@ const runRender = async (args: readonly string[]): Promise<number> => {
     printResults([{ file, nodes: [], diagnostics: result.diagnostics }], false);
     return 1;
   }
-  // Data that does not match the definition would render a page no real request produces.
+  // Reject data that does not match the schema rather than rendering misleading output.
   const { schema } = view.options;
   const problems = schema === undefined ? [] : validateData(schema, data);
   if (problems.length > 0) {
@@ -260,10 +282,10 @@ const runRender = async (args: readonly string[]): Promise<number> => {
     for (const { path, message } of problems) {
       process.stderr.write(`${dataFile}: ${path} ${message}\n`);
     }
-    process.stderr.write("The data does not match the data definition, so nothing is rendered.\n");
+    process.stderr.write("Data validation failed against the schema; nothing was rendered.\n");
     return 1;
   }
-  // The command has no renderers of the platform, so their components write nothing.
+  // The CLI has no platform component renderers, so platform components produce no output.
   const skipped = new Set<string>();
   const platform = Object.fromEntries(
     Object.keys(view.options.platformComponents ?? {}).map((component) => [
@@ -285,11 +307,11 @@ const runRender = async (args: readonly string[]): Promise<number> => {
     process.stderr.write(`${relative(process.cwd(), file)}: ${error.message}\n`);
     return 1;
   }
-  // The output is written as it is; a terminal gets a final newline so the prompt starts a line.
+  // Append a trailing newline on TTY output so the shell prompt starts on a new line.
   process.stdout.write(process.stdout.isTTY && !output.endsWith("\n") ? `${output}\n` : output);
   if (skipped.size > 0) {
     process.stderr.write(
-      `Platform components write nothing here: ${[...skipped].sort().join(", ")}\n`,
+      `Skipped platform components (no renderers available): ${[...skipped].sort().join(", ")}\n`,
     );
   }
   return 0;
@@ -308,6 +330,9 @@ const runFormat = async (args: readonly string[]): Promise<number> => {
   if (values.help) {
     process.stdout.write(`${USAGE}\n`);
     return 0;
+  }
+  if (positionals.length > 0 && values.config !== undefined) {
+    throw new Error("--config cannot be combined with template file arguments");
   }
   const files =
     positionals.length > 0

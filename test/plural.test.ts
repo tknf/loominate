@@ -145,7 +145,7 @@ describe("checking a message with forms", () => {
   test("the count must be a number", () => {
     expect(codesOf('p { ="items" | t(count=name) }')).toEqual(["filter/type"]);
     expect(diagnosticsOf('p { ="items" | t(count=name) }')[0]?.message).toContain(
-      "so it must be a number",
+      "must be a number",
     );
     expect(codesOf('p { ="plain" | t(count=name) }')).toEqual([]);
   });
@@ -182,11 +182,11 @@ describe("a messages file with forms", () => {
   });
 
   test.each([
-    [{ items: { one: "x" } }, "must have the form other"],
-    [{ items: { other: "x", ones: "y" } }, "has the form ones"],
-    [{ items: { other: 1 } }, "has the form other"],
-    [{ items: ["x"] }, "must be a string or an object of forms"],
-    [{ items: 1 }, "must be a string or an object of forms"],
+    [{ items: { one: "x" } }, "missing the required `other` form"],
+    [{ items: { other: "x", ones: "y" } }, "unknown plural form `ones`"],
+    [{ items: { other: 1 } }, "form `other` must be a string"],
+    [{ items: ["x"] }, "must be a string or a plural forms object"],
+    [{ items: 1 }, "must be a string or a plural forms object"],
   ])("%j is refused", async (content, message) => {
     await expect(readMessages(await fileOf(content))).rejects.toThrow(message);
   });

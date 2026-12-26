@@ -124,7 +124,7 @@ describe("default values of props: errors", () => {
     expect(codesOf("component C(a = title) { =a }\nC()")).toContain("syntax/default");
     expect(codesOf('component C(a = "x {title}") { =a }\nC()')).toContain("syntax/default");
     expect(codesOf("component C(a = count | number) { =a }\nC()")).toContain("syntax/default");
-    expect(messageOf("component C(a = title) { =a }\nC()")).toContain("default of prop `a`");
+    expect(messageOf("component C(a = title) { =a }\nC()")).toContain("default value for prop `a`");
   });
 
   test("a default that does not parse is reported", () => {

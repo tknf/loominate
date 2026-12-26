@@ -88,18 +88,20 @@ const randomData = (r: Random) => ({
   })),
 });
 
-/** Counter for unique `let` names in generated templates. */
-let letNames = 0;
-
 /** Generates HTML templates from the grammar, mostly valid against `schema`. */
-const htmlTemplate = (r: Random, depth: number, scope: "root" | "item"): string => {
+const htmlTemplate = (
+  r: Random,
+  depth: number,
+  scope: "root" | "item",
+  counter: { next: number } = { next: 0 },
+): string => {
   const field = (): string => (scope === "item" ? r.pick(["i.s", "s", "n"]) : r.pick(["s", "n"]));
   const url = (): string => (scope === "item" ? r.pick(["i.u", "u"]) : "u");
   const nullable = (): string => (scope === "item" ? r.pick(["i.o", "o"]) : "o");
   const parts: string[] = [];
   const count = 1 + r.int(3);
   for (let k = 0; k < count; k++) {
-    const choice = depth <= 0 ? r.int(3) : r.int(13);
+    const choice = depth <= 0 ? r.int(3) : r.int(14);
     switch (choice) {
       case 0:
         parts.push(`=${field()}`);
@@ -111,21 +113,23 @@ const htmlTemplate = (r: Random, depth: number, scope: "root" | "item"): string 
         parts.push(`=${nullable()} ?? "none"`);
         break;
       case 3:
-        parts.push(`p.c(title=${field()}) { ${htmlTemplate(r, depth - 1, scope)} }`);
+        parts.push(`p.c(title=${field()}) { ${htmlTemplate(r, depth - 1, scope, counter)} }`);
         break;
       case 4:
-        parts.push(`a(href=${url()}) { ${htmlTemplate(r, depth - 1, scope)} }`);
+        parts.push(`a(href=${url()}) { ${htmlTemplate(r, depth - 1, scope, counter)} }`);
         break;
       case 5:
         {
           const test = nullable();
-          parts.push(`if ${test} { =${test} } else { ${htmlTemplate(r, depth - 1, scope)} }`);
+          parts.push(
+            `if ${test} { =${test} } else { ${htmlTemplate(r, depth - 1, scope, counter)} }`,
+          );
         }
         break;
       case 6:
         parts.push(
           scope === "root"
-            ? `each i in l${r.pick(["", " | take(2)", " | reverse"])} { ${htmlTemplate(r, depth - 1, "item")} } else { "empty" }`
+            ? `each i in l${r.pick(["", " | take(2)", " | reverse"])} { ${htmlTemplate(r, depth - 1, "item", counter)} } else { "empty" }`
             : `span { =${r.pick(["i.s", "s"])} | ${r.pick(["upcase", "strip", "truncate(3)"])} }`,
         );
         break;
@@ -142,12 +146,12 @@ const htmlTemplate = (r: Random, depth: number, scope: "root" | "item"): string 
         break;
       case 10:
         parts.push(
-          `p.c(class=${nullable()} class="d" if ${nullable()} title=${field()} if ${nullable()} data-x=${nullable()} hidden=(if ${nullable()} then true else false)) { ${htmlTemplate(r, depth - 1, scope)} }`,
+          `p.c(class=${nullable()} class="d" if ${nullable()} title=${field()} if ${nullable()} data-x=${nullable()} hidden=(if ${nullable()} then true else false)) { ${htmlTemplate(r, depth - 1, scope, counter)} }`,
         );
         break;
       case 11:
         {
-          const name = `v${letNames++}`;
+          const name = `v${counter.next++}`;
           parts.push(
             `div { let ${name} = array { each j in l { if j.o { =j } } } each w in ${name} { a(href=w.u) { =w.o ?? w.s } } }`,
           );
@@ -155,7 +159,7 @@ const htmlTemplate = (r: Random, depth: number, scope: "root" | "item"): string 
         break;
       case 12:
         {
-          const name = `v${letNames++}`;
+          const name = `v${counter.next++}`;
           parts.push(
             `div { let ${name} = object { "t": =${field()} "o": =${nullable()} } p(title=${name}.o) { =${name}.t } }`,
           );

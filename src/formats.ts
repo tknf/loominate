@@ -56,13 +56,13 @@ export type TextFormat = FormatBase & {
 
 export type OutputFormat = TreeFormat | DataFormat | TableFormat | TextFormat;
 
-export const HTML_FORMAT: TreeFormat = {
+export const HTML_FORMAT: TreeFormat = Object.freeze({
   name: "html",
   base: "tree",
   escapeText,
   escapeAttr,
-  voidElements: [...VOID_ELEMENTS],
-};
+  voidElements: Object.freeze([...VOID_ELEMENTS]),
+});
 
 export const JSON_FORMAT: DataFormat = {
   name: "json",
@@ -91,12 +91,12 @@ export const TEXT_FORMAT: TextFormat = {
   lineEnd: "\n",
 };
 
-export const BUILTIN_FORMATS: Readonly<Record<string, OutputFormat>> = {
+export const BUILTIN_FORMATS: Readonly<Record<string, OutputFormat>> = Object.freeze({
   html: HTML_FORMAT,
   json: JSON_FORMAT,
   csv: CSV_FORMAT,
   text: TEXT_FORMAT,
-};
+});
 
 /**
  * Returns the format with `name`. A built-in format takes precedence, so a platform format cannot

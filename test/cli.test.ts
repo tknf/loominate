@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { loadConfig, parseConfig } from "../cli/config.ts";
 import {
@@ -60,8 +61,20 @@ describe("loominate check", () => {
 
   test("rejects --schema without files", () => {
     const result = run(["check", "--schema", "schema.json"]);
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("--schema takes the files to check");
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("require one or more template files");
+  });
+
+  test("rejects --config combined with positional template files", () => {
+    const result = run(["check", "--config", "loominate.config.json", "good.loom"]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("--config cannot be combined");
+  });
+
+  test("rejects --format without positional files in check", () => {
+    const result = run(["check", "--format", "json"]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("require one or more template files");
   });
 
   test("checks the templates the configuration file lists, as JSON", () => {
@@ -372,7 +385,38 @@ describe("loominate render", () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("data.json: $.title must be string, but is number");
-    expect(result.stderr).toContain("nothing is rendered");
+    expect(result.stderr).toContain("nothing was rendered");
+  });
+
+  test("supports standalone view flags even when loominate.config.json exists", async () => {
+    const sub = await setup("render-adhoc-flags", {
+      "loominate.config.json": JSON.stringify({ views: [{ files: ["other.loom"] }] }),
+      "other.loom": "p { }",
+      "adhoc.loom": 'object { "name": =name }',
+      "data.json": JSON.stringify({ name: "Ada" }),
+    });
+    const result = runIn(sub, ["adhoc.loom", "--data", "data.json", "--format", "json"]);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ name: "Ada" });
+  });
+
+  test("rejects combining --config with view flags in render", async () => {
+    const sub = await setup("render-conflict", {
+      "loominate.config.json": JSON.stringify({ views: [] }),
+      "adhoc.loom": "p { }",
+      "data.json": "{}",
+    });
+    const result = runIn(sub, [
+      "adhoc.loom",
+      "--data",
+      "data.json",
+      "--config",
+      "loominate.config.json",
+      "--format",
+      "json",
+    ]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("--config cannot be combined");
   });
 
   test("names the platform components that write nothing", async () => {
@@ -461,20 +505,66 @@ describe("configuration", () => {
       join(sub, "loominate.config.json"),
       JSON.stringify({ messages: "messages.json", views: [{ files: [], schema: "schema.json" }] }),
     );
-    await expect(loadConfig(join(sub, "loominate.config.json"))).rejects.toThrow("message hello");
+    await expect(loadConfig(join(sub, "loominate.config.json"))).rejects.toThrow("message `hello`");
     expect(() => parseConfig({ messages: 1, views: [] })).toThrow("messages must be a string");
+  });
+
+  test("rejects unknown keys in configuration files", () => {
+    expect(() => parseConfig({ views: [], unknownKey: true })).toThrow(
+      "unknown property `unknownKey`",
+    );
+    expect(() => parseConfig({ views: [{ files: [], schemas: "a.json" }] })).toThrow(
+      "unknown property `schemas`",
+    );
+    expect(() => parseConfig({ views: [], security: { nope: true } })).toThrow(
+      "unknown property `nope`",
+    );
+  });
+
+  test("rejects paths escaping the configuration directory", async () => {
+    const sub = join(dir, "traversal");
+    await mkdir(sub);
+    await writeFile(
+      join(sub, "loominate.config.json"),
+      JSON.stringify({ views: [{ files: ["../good.loom"] }] }),
+    );
+    await expect(loadConfig(join(sub, "loominate.config.json"))).rejects.toThrow(
+      "must stay within the configuration directory",
+    );
+    await writeFile(
+      join(sub, "loominate.config.json"),
+      JSON.stringify({ views: [{ files: ["/etc/passwd"] }] }),
+    );
+    await expect(loadConfig(join(sub, "loominate.config.json"))).rejects.toThrow(
+      "must be relative to the configuration directory",
+    );
   });
 });
 
 describe("language server", () => {
-  test("reads messages split across chunks", () => {
+  test("reads messages split across chunks including multi-byte UTF-8", () => {
     const messages: unknown[] = [];
-    const read = createMessageReader((m) => messages.push(m.method));
-    const body = JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} });
-    const frame = Buffer.from(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+    const read = createMessageReader((m) => messages.push(m));
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      method: "initialized",
+      params: { text: "日本語🎉" },
+    });
+    const frame = Buffer.from(`Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`);
     read(frame.subarray(0, 10));
     read(Buffer.concat([frame.subarray(10), frame]));
-    expect(messages).toEqual(["initialized", "initialized"]);
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toMatchObject({ method: "initialized", params: { text: "日本語🎉" } });
+  });
+
+  test("drops oversized headers and invalid Content-Length without stalling", () => {
+    const methods: unknown[] = [];
+    const read = createMessageReader((m) => methods.push(m.method));
+    read(Buffer.from("A".repeat(16 * 1024)));
+    read(Buffer.from("Content-Length: 999999999999999999999\r\n\r\n"));
+    const body = JSON.stringify({ jsonrpc: "2.0", method: "initialized" });
+    read(Buffer.from(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`));
+    expect(methods).toEqual(["initialized"]);
   });
 
   test("ignores a header that only ends with Content-Length", () => {
@@ -485,12 +575,14 @@ describe("language server", () => {
     expect(methods).toEqual([]);
   });
 
-  test("converts between positions and offsets", () => {
+  test("converts between positions and offsets including negative and CRLF lines", () => {
     const text = "ab\ncde\n";
     expect(offsetAt(text, { line: 0, character: 1 })).toBe(1);
     expect(offsetAt(text, { line: 1, character: 2 })).toBe(5);
     expect(offsetAt(text, { line: 1, character: 99 })).toBe(6);
     expect(offsetAt(text, { line: 9, character: 0 })).toBe(text.length);
+    expect(offsetAt(text, { line: -1, character: -5 })).toBe(0);
+    expect(offsetAt("ab\r\ncd\r\n", { line: 0, character: 99 })).toBe(2);
     expect(positionAt(text, 5)).toEqual({ line: 1, character: 2 });
     expect(positionAt(text, 0)).toEqual({ line: 0, character: 0 });
     expect(positionAt(text, text.length)).toEqual({ line: 2, character: 0 });
@@ -518,8 +610,10 @@ describe("language server", () => {
 });
 
 describe("language server over stdio", () => {
-  /** Starts the server, sends `messages`, and collects the messages it writes until it exits. */
-  const converse = (messages: readonly Record<string, unknown>[]): unknown[] => {
+  /** Starts the server, sends `messages`, and collects the messages and exit code. */
+  const converse = (
+    messages: readonly Record<string, unknown>[],
+  ): { readonly status: number | null; readonly out: unknown[] } => {
     const input = messages
       .map((m) => {
         const body = JSON.stringify({ jsonrpc: "2.0", ...m });
@@ -529,7 +623,7 @@ describe("language server over stdio", () => {
     const result = spawnSync(process.execPath, [CLI, "lsp"], { cwd: dir, input, encoding: "utf8" });
     const out: unknown[] = [];
     read(Buffer.from(result.stdout), out);
-    return out;
+    return { status: result.status, out };
   };
   const read = (buffer: Buffer, out: unknown[]): void => {
     createMessageReader((m) => out.push(m))(buffer);
@@ -547,17 +641,40 @@ describe("language server over stdio", () => {
   });
 
   test("answers initialize and shutdown, and exits with 0 after shutdown", () => {
-    const out = converse([
+    const { status, out } = converse([
       { id: 1, method: "initialize", params: {} },
       { id: 2, method: "shutdown" },
       { id: 3, method: "textDocument/hover" },
       { method: "exit" },
     ]);
+    expect(status).toBe(0);
     expect(out).toEqual([
       expect.objectContaining({ id: 1 }),
       expect.objectContaining({ id: 2 }),
       expect.objectContaining({ id: 3, method: undefined }),
     ]);
+  });
+
+  test("exits with 1 when exit is sent without shutdown", () => {
+    const { status } = converse([{ id: 1, method: "initialize", params: {} }, { method: "exit" }]);
+    expect(status).toBe(1);
+  });
+
+  test("handles malformed file: URIs without crashing", () => {
+    const uri = "file://invalid-remote-host/bad.loom";
+    const { out } = converse([
+      { id: 1, method: "initialize", params: {} },
+      { method: "textDocument/didOpen", params: { textDocument: { uri, text: "if a && b { }" } } },
+      {
+        id: 2,
+        method: "textDocument/codeAction",
+        params: {
+          textDocument: { uri },
+          range: { start: { line: 0, character: 0 }, end: { line: 0, character: 10 } },
+        },
+      },
+    ]);
+    expect(out).toContainEqual(expect.objectContaining({ id: 2 }));
   });
 
   /** Reads the responses the server wrote, by request id. */
@@ -589,9 +706,11 @@ describe("language server over stdio", () => {
     };
   };
 
+  const fileUri = (file: string): string => pathToFileURL(join(dir, file)).href;
+
   /** Sends requests about an open document and returns the results by request id. */
   const ask = (file: string, text: string, requests: readonly Request[]) => {
-    const uri = `file://${join(dir, file)}`;
+    const uri = fileUri(file);
     const messages = [
       { id: 1, method: "initialize", params: {} },
       { method: "textDocument/didOpen", params: { textDocument: { uri, text } } },
@@ -643,7 +762,7 @@ describe("language server over stdio", () => {
         diagnostics: [expect.objectContaining({ code: "syntax/expression" })],
         edit: {
           changes: {
-            [`file://${join(dir, "good.loom")}`]: [
+            [fileUri("good.loom")]: [
               {
                 range: { start: { line: 1, character: 9 }, end: { line: 1, character: 11 } },
                 newText: "and",
@@ -670,7 +789,7 @@ describe("language server over stdio", () => {
         diagnostics: [expect.objectContaining({ code: "type/unknown-field" })],
         edit: {
           changes: {
-            [`file://${join(dir, "good.loom")}`]: [
+            [fileUri("good.loom")]: [
               {
                 range: { start: { line: 0, character: 6 }, end: { line: 0, character: 11 } },
                 newText: "title",
@@ -730,22 +849,26 @@ describe("language server over stdio", () => {
 
   test("completes inside a shared file with the common values", async () => {
     await writeFile(join(dir, "kit2.loom"), "component K() { p { } }");
+    const original = JSON.stringify({
+      views: [{ files: ["good.loom", "bad.loom"], schema: "schema.json" }],
+    });
     const config = {
       common: ["title"],
       views: [{ files: ["good.loom", "bad.loom"], schema: "schema.json", shared: ["kit2.loom"] }],
     };
     await writeFile(join(dir, "loominate.config.json"), JSON.stringify(config));
-    const responses = ask("kit2.loom", "component K() { p { =t } }", [
-      {
-        id: 2,
-        method: "textDocument/completion",
-        position: { line: 0, character: 22 },
-      },
-    ]);
-    await writeFile(
-      join(dir, "loominate.config.json"),
-      JSON.stringify({ views: [{ files: ["good.loom", "bad.loom"], schema: "schema.json" }] }),
-    );
+    let responses: Map<unknown, unknown>;
+    try {
+      responses = ask("kit2.loom", "component K() { p { =t } }", [
+        {
+          id: 2,
+          method: "textDocument/completion",
+          position: { line: 0, character: 22 },
+        },
+      ]);
+    } finally {
+      await writeFile(join(dir, "loominate.config.json"), original);
+    }
     expect(responses.get(2)).toEqual([
       { label: "title", kind: 5, detail: "string", documentation: "title" },
     ]);
@@ -802,5 +925,42 @@ describe("editor extension", () => {
       capabilities: { untrustedWorkspaces: { supported: "limited" } },
       dependencies: { "vscode-languageclient": expect.any(String) },
     });
+  });
+
+  test("createMessageReader skips oversized bodies without losing framing on subsequent messages", () => {
+    const received: unknown[] = [];
+    const feed = createMessageReader((msg) => received.push(msg));
+    const oversized = 16 * 1024 * 1024 + 100;
+    const validBody = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "shutdown" });
+    feed(Buffer.from(`Content-Length: ${oversized}\r\n\r\n`));
+    // Stream the oversized body in chunks to verify framing resynchronizes cleanly.
+    const chunk = Buffer.alloc(1024 * 1024, 0x20);
+    let remaining = oversized;
+    while (remaining > chunk.length) {
+      feed(chunk);
+      remaining -= chunk.length;
+    }
+    feed(
+      Buffer.concat([
+        Buffer.alloc(remaining, 0x20),
+        Buffer.from(`Content-Length: ${Buffer.byteLength(validBody)}\r\n\r\n${validBody}`),
+      ]),
+    );
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ id: 1, method: "shutdown" });
+  });
+
+  test("loadConfig rejects a symlinked parent directory escaping the config directory for a nonexistent file", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "loominate-sym-")));
+    const outside = await realpath(await mkdtemp(join(tmpdir(), "loominate-out-")));
+    try {
+      await symlink(outside, join(root, "escape"));
+      const cfgPath = join(root, "loominate.config.json");
+      await writeFile(cfgPath, JSON.stringify({ views: [{ files: ["escape/missing.loom"] }] }));
+      await expect(loadConfig(cfgPath)).rejects.toThrow(/symlink/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 });

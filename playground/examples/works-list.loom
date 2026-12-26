@@ -1,5 +1,5 @@
-// A list page. Hover a row of the diagram below to see the fields it uses.
-// Card takes content at =slot, and tone has a default.
+// A list page. Hover over a row in the diagram below to see the fields it uses.
+// Card renders passed content at `=slot`, and `tone` has a default value.
 component Card(title, url, tone = "plain") {
   li.card(class="is-{tone}") {
     h2 { a(href=url) { =title } }
