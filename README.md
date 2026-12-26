@@ -162,12 +162,16 @@ loominate render <file> --data <data.json> [--config <file>]
 loominate render <file> --data <data.json> [--schema <schema.json>] [--format <name>]
                  [--common <a,b>] [--shared <a.loom,b.loom>] [--messages <messages.json>]
 loominate fmt [--config <file>] [--check] [<file> ...]
+loominate view [--config <file>] [--out <file>]
+loominate view <file> ... [--schema <schema.json>] [--format <name>] [--common <a,b>]
+               [--shared <a.loom,b.loom>] [--messages <messages.json>] [--out <file>]
 loominate lsp [--config <file>]
 ```
 
 - **`loominate check`**: prints `file:line:column code message` (or a JSON array of `{ "file", "nodes", "diagnostics" }` objects with `--json`). Shared files are checked individually; template diagnostics originating in a shared file cite both files. `--fix` applies unambiguous auto-fixes in place before checking, prints `Fixed N file(s)` to stderr, and reports any remaining diagnostics.
 - **`loominate render`**: checks a template, validates the JSON data file against the schema with `validateData` when a schema is configured, and writes the rendered output to stdout. Without view flags (`--schema`, `--format`, `--common`, `--shared`, `--messages`), it looks up the template in `loominate.config.json` (or renders schemaless if no config file exists and `--config` is omitted). On data validation failure, errors are printed to stderr as `<data file>: <path> <message>` followed by `Data validation failed against the schema; nothing was rendered.`, nothing is written to stdout, and exit code is `1`. Platform components produce no output and are listed on stderr. A trailing newline is appended only when stdout is a TTY.
 - **`loominate fmt`**: formats the given files or every template and shared file in `loominate.config.json`. `--check` makes no changes and exits with `1` if any file needs formatting.
+- **`loominate view`**: generates a single standalone HTML file (openable directly in a browser without a server) displaying each view's data definition (omitted when schemaless), template structure diagram, diagnostics, and operation bound, with in-page template switching. Accepts either `--config <file>` (defaulting to `loominate.config.json`, with the same path confinement as `check`) or explicit template files and view flags. Writes HTML to `--out <file>` or to stdout when `--out` is omitted.
 
 Exit code is `1` when diagnostics, data validation failures, render limit errors, or unformatted files (`fmt --check`) occur, and `2` on usage or configuration errors.
 

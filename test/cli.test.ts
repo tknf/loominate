@@ -964,3 +964,136 @@ describe("editor extension", () => {
     }
   });
 });
+
+describe("loominate view", () => {
+  const extractPayload = (html: string): unknown => {
+    const match = /const PAYLOAD = (\{[\s\S]*?\});/.exec(html);
+    if (match?.[1] === undefined) throw new Error("PAYLOAD not found in view HTML");
+    return JSON.parse(match[1]);
+  };
+
+  test("writes a standalone HTML diagram for all views in loominate.config.json to stdout", () => {
+    const result = run(["view"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("<!doctype html>");
+    expect(result.stdout).not.toContain("<iframe");
+    expect((result.stdout.match(/<\/script/gi) ?? []).length).toBe(1);
+    const payload = extractPayload(result.stdout);
+    expect(payload).toMatchObject({
+      templates: [
+        {
+          label: "good.loom",
+          format: "html",
+          source: "h1 { =title }",
+          diagnostics: [],
+          schema: SCHEMA,
+          typeLabels: { title: "string" },
+          maxOps: expect.any(Number),
+        },
+        {
+          label: "bad.loom",
+          format: "html",
+          source: "h1 { =missing }",
+          diagnostics: [expect.objectContaining({ code: "type/unknown-field" })],
+          schema: SCHEMA,
+          maxOps: null,
+        },
+      ],
+    });
+  });
+
+  test("writes the HTML file to --out and reports the written path on stderr", async () => {
+    const outPath = join(dir, "diagram-out.html");
+    const result = run(["view", "--out", outPath]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("2 template(s)");
+    const written = await readFile(outPath, "utf8");
+    expect(written).toContain("<!doctype html>");
+    expect(written).toContain("LoominateDiagram");
+  });
+
+  test("supports standalone template files with and without --schema", () => {
+    const withSchema = run(["view", "good.loom", "--schema", "schema.json", "--format", "html"]);
+    expect(withSchema.status).toBe(0);
+    expect(extractPayload(withSchema.stdout)).toMatchObject({
+      templates: [
+        { label: "good.loom", format: "html", schema: SCHEMA, maxOps: expect.any(Number) },
+      ],
+    });
+
+    const schemaless = run(["view", "bad.loom"]);
+    expect(schemaless.status).toBe(0);
+    expect(extractPayload(schemaless.stdout)).toMatchObject({
+      templates: [
+        {
+          label: "bad.loom",
+          format: "html",
+          schema: null,
+          typeLabels: {},
+          maxOps: expect.any(Number),
+        },
+      ],
+    });
+  });
+
+  test("escapes </script> and <!-- inside templates and schemas so the HTML stays intact", async () => {
+    const xssDir = await realpath(await mkdtemp(join(tmpdir(), "loominate-view-xss-")));
+    try {
+      const nastySource = 'p { "</script><script>alert(1)</script><!-- $& -->" =title }';
+      const nastySchema = {
+        type: "object",
+        description: "</script><script>alert(2)</script><!-- comment -->",
+        properties: {
+          title: { type: "string", description: "Field </SCRIPT> <!-- $$ -->" },
+        },
+        required: ["title"],
+      };
+      await writeFile(join(xssDir, "xss.loom"), nastySource);
+      await writeFile(join(xssDir, "xss.schema.json"), JSON.stringify(nastySchema));
+      const result = spawnSync(
+        process.execPath,
+        [CLI, "view", "xss.loom", "--schema", "xss.schema.json"],
+        { cwd: xssDir, encoding: "utf8" },
+      );
+      expect(result.status).toBe(0);
+      const html = result.stdout;
+      const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
+      expect(scripts.length).toBe(1);
+      expect((html.match(/<\/script/gi) ?? []).length).toBe(1);
+      expect(scripts[0]?.[1]).not.toMatch(/<\/script/i);
+      expect(scripts[0]?.[1]).not.toContain("<!--");
+      const payload = extractPayload(html);
+      expect(payload).toMatchObject({
+        templates: [
+          {
+            source: nastySource,
+            schema: nastySchema,
+          },
+        ],
+      });
+    } finally {
+      await rm(xssDir, { recursive: true, force: true });
+    }
+  });
+
+  test("enforces config path confinement and argument validation", async () => {
+    expect(run(["view", "--schema", "schema.json"]).status).toBe(2);
+    expect(run(["view", "--config", "loominate.config.json", "good.loom"]).status).toBe(2);
+    expect(run(["view", "--help"]).status).toBe(0);
+
+    const confinedDir = await realpath(await mkdtemp(join(tmpdir(), "loominate-view-cfg-")));
+    try {
+      const cfg = join(confinedDir, "loominate.config.json");
+      await writeFile(cfg, JSON.stringify({ views: [{ files: ["../outside.loom"] }] }));
+      const result = spawnSync(process.execPath, [CLI, "view", "--config", cfg], {
+        cwd: confinedDir,
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("outside");
+    } finally {
+      await rm(confinedDir, { recursive: true, force: true });
+    }
+  });
+});

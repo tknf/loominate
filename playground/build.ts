@@ -48,13 +48,16 @@ const content = inline({
   })),
 });
 // Neutralize both `</script` (case-insensitive) and `<!--` (HTML script-data-escaped state).
-const engine = read("dist/engine.iife.js")
-  .replace(/<\/script/gi, "<\\/script")
-  .replace(/<!--/g, "<\\!--");
+const safeScript = (code: string): string =>
+  code.replace(/<\/script/gi, "<\\/script").replace(/<!--/g, "<\\!--");
+const engine = safeScript(read("dist/engine.iife.js"));
+const diagramJs = safeScript(read("../diagram/diagram.js"));
 // Using a replacement function preserves `$` sequences in the inserted content.
 const page = read("page.html")
-  .replace("/*THEME*/", () => read("theme.css"))
+  .replace("/*DIAGRAM_CSS*/", () => read("../diagram/diagram.css"))
+  .replace("/*THEME*/", () => read("../diagram/theme.css"))
   .replace("/*ENGINE*/", () => engine)
+  .replace("/*DIAGRAM_JS*/", () => diagramJs)
   .replace("/*CONTENT*/", () => content);
 writeFileSync(new URL("dist/index.html", import.meta.url), page);
 console.log(`playground/dist/index.html: ${(page.length / 1000).toFixed(1)} kB`);

@@ -5,81 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Loominate Playground</title>
     <style>
-      * {
-        box-sizing: border-box;
-      }
-      body {
-        margin: 0;
-        font-family: var(--font-sans);
-        font-size: 13px;
-        line-height: 1.45;
-        color: var(--foreground);
-      }
-      select,
-      button,
-      textarea {
-        font: inherit;
-        color: inherit;
-      }
-      select,
-      button {
-        background: var(--secondary);
-        border: 1px solid var(--border);
-        border-radius: calc(var(--radius) - 2px);
-        padding: 3px 8px;
-      }
-      button {
-        cursor: pointer;
-      }
-      .bar {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px 12px;
-        align-items: center;
-        margin-bottom: 10px;
-      }
-      .stats {
-        margin-left: auto;
-        color: var(--muted-foreground);
-        font-size: 12px;
-        font-variant-numeric: tabular-nums;
-      }
-      .stats b {
-        color: var(--foreground);
-        font-weight: 600;
-      }
-      .grid {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        gap: 10px;
-      }
-      @media (max-width: 560px) {
-        .grid {
-          grid-template-columns: minmax(0, 1fr);
-        }
-      }
-      .panel {
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        overflow: hidden;
-        background: var(--card);
-        min-width: 0;
-      }
-      .head {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-        padding: 4px 8px;
-        border-bottom: 1px solid var(--border);
-        font-size: 12px;
-        color: var(--muted-foreground);
-        min-height: 34px;
-      }
-      .head .title {
-        font-weight: 600;
-        color: var(--foreground);
-        margin-right: auto;
-      }
+      /*DIAGRAM_CSS*/
       .tab {
         background: none;
         border: 1px solid transparent;
@@ -91,28 +17,6 @@
         border-color: var(--border);
         color: var(--foreground);
       }
-      textarea,
-      pre {
-        display: block;
-        width: 100%;
-        height: 300px;
-        margin: 0;
-        padding: 10px;
-        border: 0;
-        outline: 0;
-        resize: none;
-        overflow: auto;
-        background: var(--code-background);
-        font-family: var(--font-mono);
-        font-size: 12px;
-        line-height: 1.55;
-        tab-size: 2;
-        white-space: pre;
-      }
-      pre {
-        white-space: pre-wrap;
-        word-break: break-all;
-      }
       iframe {
         display: block;
         width: 100%;
@@ -122,128 +26,6 @@
       }
       .pane[hidden] {
         display: none;
-      }
-      #diagnostics {
-        margin: 10px 0;
-        padding: 0;
-        list-style: none;
-        display: grid;
-        gap: 4px;
-      }
-      #diagnostics li {
-        display: grid;
-        grid-template-columns: auto auto minmax(0, 1fr);
-        gap: 8px;
-        align-items: baseline;
-        padding: 5px 9px;
-        border: 1px solid var(--destructive);
-        border-radius: calc(var(--radius) - 2px);
-        background: var(--destructive-surface, transparent);
-        cursor: pointer;
-        font-size: 12px;
-      }
-      #diagnostics .pos {
-        font-family: var(--font-mono);
-        color: var(--muted-foreground);
-      }
-      #diagnostics .code {
-        font-family: var(--font-mono);
-        color: var(--destructive);
-        font-weight: 600;
-      }
-      #diagnostics .ok {
-        border-color: var(--border);
-        background: none;
-        color: var(--muted-foreground);
-        cursor: default;
-        grid-template-columns: 1fr;
-      }
-      .legend {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 4px 12px;
-        font-size: 11px;
-      }
-      .legend i {
-        display: inline-block;
-        width: 8px;
-        height: 8px;
-        border-radius: 2px;
-        margin-right: 4px;
-      }
-      #canvas {
-        position: relative;
-        height: 420px;
-        overflow: hidden;
-        cursor: grab;
-        touch-action: none;
-        background: var(--code-background);
-      }
-      #canvas.drag {
-        cursor: grabbing;
-      }
-      svg {
-        display: block;
-        width: 100%;
-        height: 100%;
-        font-family: var(--font-mono);
-        font-size: 12px;
-        user-select: none;
-      }
-      svg text {
-        fill: var(--foreground);
-      }
-      svg .dim {
-        fill: var(--muted-foreground);
-      }
-      svg .small {
-        font-size: 10.5px;
-      }
-      svg .colhead {
-        font-family: var(--font-sans);
-        font-size: 11px;
-        font-weight: 600;
-        fill: var(--muted-foreground);
-        letter-spacing: 0.04em;
-      }
-      svg .hit {
-        fill: transparent;
-      }
-      svg .row:hover .hit,
-      svg .row.on .hit {
-        fill: var(--secondary);
-      }
-      svg .row {
-        cursor: pointer;
-      }
-      svg .link {
-        fill: none;
-        stroke: var(--chart-1);
-        stroke-width: 1.2;
-        opacity: 0.3;
-      }
-      svg.hover .link {
-        opacity: 0.07;
-      }
-      svg.hover .link.on {
-        opacity: 1;
-        stroke-width: 2;
-      }
-      svg .error text {
-        fill: var(--destructive);
-      }
-      svg .guide {
-        stroke: var(--border);
-        stroke-width: 1;
-      }
-      .fixable {
-        font-weight: 500;
-        font-size: 11px;
-        color: var(--success);
-        border: 1px solid currentColor;
-        border-radius: 999px;
-        padding: 0 6px;
-        margin-left: 4px;
       }
       #fix {
         margin-left: auto;
@@ -304,19 +86,14 @@
       /*ENGINE*/
     </script>
     <script>
+/*DIAGRAM_JS*/
 const L = Loominate;
+const D = LoominateDiagram;
 const $ = (id) => document.getElementById(id);
 const { SCHEMA, DATA, MESSAGES, EXAMPLES } = /*CONTENT*/;
 const PAGE_CSS = "body{font:14px/1.5 system-ui,sans-serif;margin:14px;color:#1f2328;background:#fff}h1{font-size:18px;margin:0 0 10px}ul.works{list-style:none;margin:0;padding:0;display:grid;gap:8px}.card{border:1px solid #d0d7de;border-radius:8px;padding:10px 12px}.card h2{font-size:15px;margin:0}.card a{color:#0969da;text-decoration:none}.card img{float:right;width:44px;height:58px;background:#eaeef2;border-radius:4px;font-size:9px;color:#57606a;overflow:hidden}.price{margin:2px 0;font-weight:600}.price.is-free{color:#1a7f37}.summary{color:#57606a}.tags{margin:6px 0 0;padding:0;list-style:none;display:flex;gap:4px}.tags li{font-size:11px;background:#eaeef2;border-radius:999px;padding:1px 8px}.buy{margin-top:8px;font:inherit;padding:3px 10px;border-radius:6px;border:1px solid #d0d7de;background:#f6f8fa}.empty{color:#57606a}";
 /** Placeholder SVG data URI used for cover images in the preview. */
 const COVER = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 58"><rect width="44" height="58" fill="#d0d7de"/><path d="M0 44l12-14 10 10 8-7 14 15v10H0z" fill="#8c959f"/><circle cx="31" cy="16" r="5" fill="#f6f8fa"/></svg>')}`;
-const KINDS = {
-  element: ["Element", "var(--foreground)"],
-  block: ["if / each / let", "var(--info)"],
-  component: ["Component", "var(--chart-4)"],
-  value: ["Value", "var(--success)"],
-  text: ["Text", "var(--muted-foreground)"],
-};
 const PLATFORM = { PurchaseForm: (props) => `<button class="buy" type="button">Buy ${String(props.work).replace(/[<>&"]/g, "")}</button>` };
 
 let example = EXAMPLES[0];
@@ -330,233 +107,39 @@ const shapeOfData = (value) =>
       ? { type: "object", description: "", properties: Object.fromEntries(Object.entries(value).map(([key, child]) => [key, shapeOfData(child)])) }
       : { type: value === null ? "null" : typeof value, description: "" };
 let data = DATA;
-let fit = true;
-const view = { k: 1, x: 0, y: 0 };
 
-const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-
-const exprText = (e) => {
-  switch (e.kind) {
-    case "path": return e.segments.join(".");
-    case "literal": return typeof e.value === "string" ? JSON.stringify(e.value) : String(e.value);
-    case "not": return `not ${exprText(e.operand)}`;
-    case "binary": return `${exprText(e.left)} ${e.op} ${exprText(e.right)}`;
-    case "filter": {
-      const args = [...e.args.map((a) => JSON.stringify(a)), ...(e.named ?? []).map((v) => `${v.name}=${exprText(v.value)}`)];
-      return `${exprText(e.input)} | ${e.name}${args.length ? `(${args.join(", ")})` : ""}`;
-    }
-    case "cond": return `if ${exprText(e.test)} then ${exprText(e.consequent)}${e.alternate ? ` else ${exprText(e.alternate)}` : ""}`;
-    case "concat": return `"${e.parts.map((p) => (p.kind === "literal" && typeof p.value === "string" ? p.value : `{${exprText(p)}}`)).join("")}"`;
-    case "range": return `${e.from}..${e.to}`;
-  }
-  return "";
-};
-const pathsOf = (e, out = []) => {
-  switch (e.kind) {
-    case "path": out.push(e.segments); break;
-    case "not": pathsOf(e.operand, out); break;
-    case "binary": pathsOf(e.left, out); pathsOf(e.right, out); break;
-    case "filter": pathsOf(e.input, out); for (const v of e.named ?? []) pathsOf(v.value, out); break;
-    case "cond": pathsOf(e.test, out); pathsOf(e.consequent, out); if (e.alternate) pathsOf(e.alternate, out); break;
-    case "concat": for (const p of e.parts) pathsOf(p, out); break;
-  }
-  return out;
-};
-
-/** The fields of the data definition as rows: `works`, `works[].title`, ... */
-const fieldRows = (schema) => {
-  const rows = [];
-  const visit = (name, s, path, depth) => {
-    const object = s.anyOf ? s.anyOf.find((m) => m.type === "object") : s;
-    const list = s.type === "array" ? s.items : undefined;
-    rows.push({ path, depth, name, label: L.typeLabel(s), description: s.description ?? "" });
-    const inner = list ?? object;
-    const prefix = list ? `${path}[]` : path;
-    for (const [key, child] of Object.entries(inner?.properties ?? {})) visit(key, child, `${prefix}.${key}`, depth + 1);
-  };
-  for (const [key, child] of Object.entries(schema.properties ?? {})) visit(key, child, key, 0);
-  return rows;
-};
-
-/** The syntax tree as rows, each with the fields of the data definition it refers to. */
-const templateRows = (nodes) => {
-  const propPaths = new Map();
-  const resolve = (segments, env) => {
-    const base = env.get(segments[0]);
-    return base == null ? undefined : [base, ...segments.slice(1)].join(".");
-  };
-  const listOf = (e, env) => {
-    while (e.kind === "filter" && ["take", "skip", "reverse", "where"].includes(e.name)) e = e.input;
-    const path = e.kind === "path" ? resolve(e.segments, env) : undefined;
-    return path === undefined ? null : `${path}[]`;
-  };
-  const build = (collect) => {
-    const rows = [];
-    const add = (node, depth, label, kind, exprs, env) => {
-      const refs = new Set();
-      for (const e of exprs) for (const p of pathsOf(e)) {
-        const path = resolve(p, env);
-        if (path !== undefined) refs.add(path.replace(/\[\]$/, ""));
-      }
-      rows.push({ depth, label: clip(label, 52), kind, refs: [...refs], loc: node.loc, errors: [] });
-    };
-    const attrText = (a) => {
-      const value = a.value.kind === "expr" ? `=${exprText(a.value.expr)}` : a.value.bare ? "" : `="${a.value.value}"`;
-      return `${a.name}${value}${a.when ? ` if ${exprText(a.when)}` : ""}`;
-    };
-    const walk = (list, depth, envIn) => {
-      let env = envIn;
-      for (const n of list) {
-        switch (n.kind) {
-          case "text": add(n, depth, JSON.stringify(n.value), "text", [], env); break;
-          case "output": add(n, depth, `=${exprText(n.expr)}`, "value", [n.expr], env); break;
-          case "let": {
-            const isExpr = n.value.kind === "output";
-            add(n, depth, `let ${n.name} = ${isExpr ? exprText(n.value.expr) : `${n.value.type} { }`}`, "block", isExpr ? [n.value.expr] : [], env);
-            if (!isExpr) walk(n.value.children, depth + 1, env);
-            env = new Map(env);
-            env.set(n.name, isExpr && n.value.expr.kind === "path" ? resolve(n.value.expr.segments, env) ?? null : null);
-            break;
-          }
-          case "if": {
-            add(n, depth, `${n.elseIf ? "else if" : "if"} ${exprText(n.test)}`, "block", [n.test], env);
-            walk(n.consequent, depth + 1, env);
-            const [only] = n.alternate;
-            if (n.alternate.length === 1 && only.kind === "if" && only.elseIf) walk(n.alternate, depth, env);
-            else if (n.alternate.length > 0) {
-              rows.push({ depth, label: "else", kind: "block", refs: [], loc: only.loc, errors: [], pseudo: true });
-              walk(n.alternate, depth + 1, env);
-            }
-            break;
-          }
-          case "each": {
-            add(n, depth, `each ${n.item} in ${exprText(n.list)}`, "block", [n.list], env);
-            const inner = new Map(env);
-            inner.set(n.item, listOf(n.list, env));
-            walk(n.body, depth + 1, inner);
-            if (n.alternate.length > 0) {
-              rows.push({ depth, label: "else", kind: "block", refs: [], loc: n.alternate[0].loc, errors: [], pseudo: true });
-              walk(n.alternate, depth + 1, env);
-            }
-            break;
-          }
-          case "struct": add(n, depth, `${n.type} { }`, "element", [], env); walk(n.children, depth + 1, env); break;
-          case "entry": add(n, depth, `${JSON.stringify(n.key)}:`, "text", [], env); walk([n.value], depth + 1, env); break;
-          case "component": {
-            add(n, depth, `component ${n.name}(${n.props.join(", ")})`, "component", [], env);
-            const inner = new Map();
-            for (const prop of n.props) inner.set(prop, propPaths.get(n.name)?.get(prop) ?? null);
-            walk(n.body, depth + 1, inner);
-            break;
-          }
-          case "element": {
-            const exprs = n.attrs.flatMap((a) => [...(a.value.kind === "expr" ? [a.value.expr] : []), ...(a.when ? [a.when] : [])]);
-            if (/^[A-Z]/.test(n.tag)) {
-              add(n, depth, `${n.tag}(${n.attrs.map(attrText).join(" ")})`, "component", exprs, env);
-              if (collect && !propPaths.has(n.tag)) {
-                propPaths.set(n.tag, new Map(n.attrs.map((a) => [a.name, a.value.kind === "expr" && a.value.expr.kind === "path" ? resolve(a.value.expr.segments, env) ?? null : null])));
-              }
-            } else {
-              const classes = n.attrs.filter((a) => a.name === "class" && a.value.kind === "static" && !a.when).flatMap((a) => a.value.value.split(/\s+/)).filter(Boolean);
-              const rest = n.attrs.filter((a) => !(a.name === "class" && a.value.kind === "static" && !a.when));
-              add(n, depth, `${n.tag}${classes.map((c) => `.${c}`).join("")}${rest.length ? `(${rest.map(attrText).join(" ")})` : ""}`, "element", exprs, env);
-            }
-            walk(n.children, depth + 1, env);
-            break;
-          }
-        }
-      }
-    };
-    walk(nodes, 0, new Map(Object.keys((schemaOf() ?? shapeOfData(data)).properties ?? {}).map((key) => [key, key])));
-    return rows;
-  };
-  build(true);
-  return build(false);
-};
-
-const ROW = 24;
-const LEFT = 268;
-const RIGHT = 356;
-const WIDTH = 800;
-let contentHeight = 0;
-
-const draw = (fields, rows) => {
-  const fieldIndex = new Map(fields.map((f, i) => [f.path, i]));
-  const y = (i) => 34 + i * ROW;
-  const parts = [`<text class="colhead" x="10" y="16">${schemaOf() ? "DATA DEFINITION" : "DATA"}</text><text class="colhead" x="${RIGHT}" y="16">TEMPLATE</text>`];
-  rows.forEach((row, i) => {
-    for (const ref of row.refs) {
-      const f = fieldIndex.get(ref);
-      if (f === undefined) continue;
-      const x2 = RIGHT - 10;
-      parts.push(`<path class="link" data-row="${i}" data-field="${f}" d="M${LEFT} ${y(f)} C${LEFT + 50} ${y(f)},${x2 - 50} ${y(i)},${x2} ${y(i)}"/>`);
-    }
-  });
-  fields.forEach((f, i) => {
-    const x = 10 + f.depth * 14;
-    parts.push(`<g class="row field" data-field="${i}"><title>${escapeHtml(f.description)}</title><rect class="hit" x="4" y="${y(i) - ROW / 2}" width="${LEFT - 2}" height="${ROW}" rx="4"/><text x="${x}" y="${y(i) + 4}">${escapeHtml(f.name)}</text><text class="dim small" x="${LEFT - 6}" y="${y(i) + 4}" text-anchor="end">${escapeHtml(clip(f.label, 30 - f.depth * 2))}</text></g>`);
-  });
-  rows.forEach((row, i) => {
-    const x = RIGHT + row.depth * 16;
-    for (let d = 0; d < row.depth; d++) parts.push(`<line class="guide" x1="${RIGHT + d * 16 + 3}" y1="${y(i) - ROW / 2}" x2="${RIGHT + d * 16 + 3}" y2="${y(i) + ROW / 2}"/>`);
-    const title = row.errors.length ? `<title>${escapeHtml(row.errors.join("\n"))}</title>` : "";
-    const mark = row.errors.length ? `<text x="${WIDTH - 22}" y="${y(i) + 4}" font-weight="700">!</text>` : "";
-    parts.push(`<g class="row node${row.errors.length ? " error" : ""}" data-row="${i}">${title}<rect class="hit" x="${RIGHT - 6}" y="${y(i) - ROW / 2}" width="${WIDTH - RIGHT}" height="${ROW}" rx="4"/><rect x="${x}" y="${y(i) - 4}" width="8" height="8" rx="2" fill="${row.errors.length ? "var(--destructive)" : KINDS[row.kind][1]}"/><text x="${x + 14}" y="${y(i) + 4}">${escapeHtml(row.label)}</text>${mark}</g>`);
-  });
-  $("view").innerHTML = parts.join("");
-  contentHeight = 34 + Math.max(fields.length, rows.length) * ROW;
-  applyView();
-};
-
-const applyView = () => {
-  const width = $("canvas").clientWidth;
-  if (width <= 0) return;
-  if (fit) Object.assign(view, { k: width / WIDTH, x: 0, y: 0 });
-  $("canvas").style.height = `${Math.round(Math.min(900, Math.max(160, contentHeight * (fit ? view.k : 1) + 8)))}px`;
-  $("view").setAttribute("transform", `translate(${view.x} ${view.y}) scale(${view.k})`);
-};
-
-const offsetOf = (source, loc) => {
-  let offset = 0;
-  for (let line = 1; line < loc.line; line++) {
-    const next = source.indexOf("\n", offset);
-    if (next === -1) return source.length;
-    offset = next + 1;
-  }
-  return Math.min(source.length, offset + Math.max(0, loc.column - 1));
-};
 const reveal = (loc) => {
   const area = $("source");
-  const start = offsetOf(area.value, loc);
+  const start = D.offsetOf(area.value, loc);
   const end = area.value.indexOf("\n", start);
   area.focus();
   area.setSelectionRange(start, end === -1 ? area.value.length : end);
   area.scrollTop = Math.max(0, (loc.line - 4) * 18.6);
 };
 
-let rowsNow = [];
+const diagram = D.createDiagram({
+  canvas: $("canvas"),
+  svg: $("svg"),
+  viewGroup: $("view"),
+  legend: $("legend"),
+  zoomIn: $("zoom-in"),
+  zoomOut: $("zoom-out"),
+  zoomFit: $("zoom-fit"),
+  onSelectRow: (row) => reveal(row.loc),
+});
+
 const update = () => {
   const source = $("source").value;
   const schema = schemaOf();
   const options = { ...(schema ? { schema } : {}), format: example.format, messages: MESSAGES, platformComponents: { PurchaseForm: { props: ["work"] } }, ...($("rules").value === "off" ? { security: false } : {}) };
   const checked = L.checkTemplate(source, options);
-  const fields = fieldRows(schema ?? shapeOfData(data));
-  const rows = templateRows(checked.nodes);
-  for (const d of checked.diagnostics) {
-    let target;
-    for (const row of rows) {
-      if (row.pseudo) continue;
-      if (row.loc.line < d.loc.line || (row.loc.line === d.loc.line && row.loc.column <= d.loc.column)) {
-        if (target === undefined || row.loc.line > target.loc.line || (row.loc.line === target.loc.line && row.loc.column >= target.loc.column)) target = row;
-      }
-    }
-    target?.errors.push(`${d.code}: ${d.message}`);
-  }
-  rowsNow = rows;
-  draw(fields, rows);
+  const effectiveSchema = schema ?? shapeOfData(data);
+  const fields = D.fieldRows(effectiveSchema, (s) => L.typeLabel(s));
+  const rows = D.templateRows(checked.nodes, Object.keys(effectiveSchema.properties ?? {}));
+  D.attachDiagnostics(rows, checked.diagnostics);
+  diagram.render(fields, rows, { schemaHeading: schema ? "DATA DEFINITION" : "DATA" });
   $("diagnostics").innerHTML = checked.diagnostics.length
-    ? checked.diagnostics.map((d, i) => `<li data-i="${i}"><span class="pos">${d.loc.line}:${d.loc.column}</span><span class="code">${escapeHtml(d.code)}</span><span>${escapeHtml(d.message)}${d.fix ? ' <b class="fixable">fixable</b>' : ""}</span></li>`).join("")
+    ? checked.diagnostics.map((d, i) => `<li data-i="${i}"><span class="pos">${d.loc.line}:${d.loc.column}</span><span class="code">${D.escapeHtml(d.code)}</span><span>${D.escapeHtml(d.message)}${d.fix ? ' <b class="fixable">fixable</b>' : ""}</span></li>`).join("")
     : `<li class="ok">No problems found. The template is valid.</li>`;
   $("diagnostics").onclick = (event) => {
     const item = event.target.closest("li[data-i]");
@@ -604,12 +187,12 @@ const update = () => {
         ? previewHtml
         : `<style>${PAGE_CSS}</style>${previewHtml}`;
     } else {
-      $("preview").srcdoc = `<pre style="font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;margin:12px">${escapeHtml(output)}</pre>`;
+      $("preview").srcdoc = `<pre style="font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;margin:12px">${D.escapeHtml(output)}</pre>`;
     }
   } catch (error) {
     $("stats").textContent = String(error);
     $("output").textContent = String(error);
-    $("preview").srcdoc = `<style>${PAGE_CSS}</style><p class="empty">${escapeHtml(String(error))}</p>`;
+    $("preview").srcdoc = `<style>${PAGE_CSS}</style><p class="empty">${D.escapeHtml(String(error))}</p>`;
   }
 };
 
@@ -622,14 +205,13 @@ const load = (index) => {
   $("rules").value = example.rules ?? "default";
   $("source").value = example.source;
   $("schema").textContent = schemaOf() ? JSON.stringify(SCHEMA, null, 2) : "This example has no schema. The template can read any field from the data.";
-  fit = true;
+  diagram.resetFit();
   update();
 };
 
-$("example").innerHTML = EXAMPLES.map((e, i) => `<option value="${i}">${escapeHtml(e.name)}</option>`).join("");
+$("example").innerHTML = EXAMPLES.map((e, i) => `<option value="${i}">${D.escapeHtml(e.name)}</option>`).join("");
 $("example").onchange = (event) => load(Number(event.target.value));
 $("rules").onchange = () => update();
-$("legend").innerHTML = Object.values(KINDS).map(([label, color]) => `<span><i style="background:${color}"></i>${label}</span>`).join("");
 $("messages").textContent = JSON.stringify(MESSAGES, null, 2);
 $("fix").onclick = () => { $("source").value = L.fixTemplate($("source").value, L.BUILTIN_FORMATS[example.format].base); update(); };
 $("data").value = JSON.stringify(DATA, null, 2);
@@ -646,79 +228,6 @@ $("source").onkeydown = (event) => {
 $("data").oninput = () => {
   try { data = JSON.parse($("data").value); update(); } catch { $("stats").textContent = "Invalid JSON in the Data tab."; }
 };
-
-const svg = $("svg");
-const highlight = (selector) => {
-  svg.classList.add("hover");
-  const fields = new Set();
-  const rows = new Set();
-  for (const link of svg.querySelectorAll(selector)) {
-    link.classList.add("on");
-    fields.add(link.dataset.field);
-    rows.add(link.dataset.row);
-  }
-  for (const g of svg.querySelectorAll(".row")) {
-    if (fields.has(g.dataset.field) || rows.has(g.dataset.row)) g.classList.add("on");
-  }
-};
-svg.addEventListener("pointerover", (event) => {
-  const row = event.target.closest(".row");
-  for (const el of svg.querySelectorAll(".on")) el.classList.remove("on");
-  svg.classList.remove("hover");
-  if (!row) return;
-  highlight(row.dataset.row !== undefined ? `.link[data-row="${row.dataset.row}"]` : `.link[data-field="${row.dataset.field}"]`);
-  row.classList.add("on");
-});
-svg.addEventListener("pointerleave", () => {
-  for (const el of svg.querySelectorAll(".on")) el.classList.remove("on");
-  svg.classList.remove("hover");
-});
-let drag;
-svg.addEventListener("pointerdown", (event) => {
-  drag = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y, moved: false };
-  svg.setPointerCapture(event.pointerId);
-});
-svg.addEventListener("pointermove", (event) => {
-  if (!drag) return;
-  const dx = event.clientX - drag.x;
-  const dy = event.clientY - drag.y;
-  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
-  drag.moved = true;
-  fit = false;
-  $("canvas").classList.add("drag");
-  Object.assign(view, { x: drag.vx + dx, y: drag.vy + dy });
-  applyView();
-});
-svg.addEventListener("pointerup", (event) => {
-  const moved = drag?.moved;
-  drag = undefined;
-  $("canvas").classList.remove("drag");
-  if (moved) return;
-  const row = document.elementFromPoint(event.clientX, event.clientY)?.closest?.(".node");
-  if (row) reveal(rowsNow[Number(row.dataset.row)].loc);
-});
-svg.addEventListener("pointercancel", () => {
-  drag = undefined;
-  $("canvas").classList.remove("drag");
-});
-const zoom = (factor) => {
-  if (view.k <= 0) return;
-  fit = false;
-  const cx = $("canvas").clientWidth / 2;
-  const cy = $("canvas").clientHeight / 2;
-  const k = Math.min(3, Math.max(0.4, view.k * factor));
-  Object.assign(view, { x: cx - ((cx - view.x) * k) / view.k, y: cy - ((cy - view.y) * k) / view.k, k });
-  applyView();
-};
-svg.addEventListener("wheel", (event) => {
-  if (!event.ctrlKey && !event.metaKey) return;
-  event.preventDefault();
-  zoom(event.deltaY < 0 ? 1.1 : 1 / 1.1);
-}, { passive: false });
-$("zoom-in").onclick = () => zoom(1.25);
-$("zoom-out").onclick = () => zoom(0.8);
-$("zoom-fit").onclick = () => { fit = true; applyView(); };
-addEventListener("resize", applyView);
 
 showPane("preview");
 load(0);

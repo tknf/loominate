@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Loominate View</title>
+    <style>
+      /*DIAGRAM_CSS*/
+      .empty-state {
+        padding: 24px;
+        text-align: center;
+        color: var(--muted-foreground);
+      }
+      /*THEME*/
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <label for="template">Template</label>
+      <select id="template"></select>
+      <span class="stats" id="stats"></span>
+    </div>
+    <div id="content">
+      <div class="grid" id="grid">
+        <div class="panel">
+          <div class="head">
+            <span class="title" id="source-title">Template</span>
+            <span id="format"></span>
+          </div>
+          <textarea id="source" readonly spellcheck="false"></textarea>
+        </div>
+        <div class="panel" id="schema-panel">
+          <div class="head">
+            <span class="title">Data definition</span>
+            <span id="schema-path"></span>
+          </div>
+          <pre id="schema"></pre>
+        </div>
+      </div>
+      <ul id="diagnostics"></ul>
+      <div class="panel">
+        <div class="head">
+          <span class="title">Structure</span>
+          <span class="legend" id="legend"></span>
+          <button id="zoom-out" aria-label="Zoom out">−</button>
+          <button id="zoom-in" aria-label="Zoom in">+</button>
+          <button id="zoom-fit">Fit</button>
+        </div>
+        <div id="canvas">
+          <svg id="svg" role="img" aria-label="Data definition and template structure">
+            <g id="view"></g>
+          </svg>
+        </div>
+      </div>
+    </div>
+    <div class="panel empty-state" id="empty" hidden>No templates to display.</div>
+    <script>
+      /*DIAGRAM_JS*/
+      const D = LoominateDiagram;
+      const $ = (id) => document.getElementById(id);
+      const PAYLOAD = /*DATA*/;
+
+      const reveal = (loc) => {
+        if (loc.file !== undefined) return;
+        const area = $("source");
+        const start = D.offsetOf(area.value, loc);
+        const end = area.value.indexOf("\n", start);
+        area.focus();
+        area.setSelectionRange(start, end === -1 ? area.value.length : end);
+        area.scrollTop = Math.max(0, (loc.line - 4) * 18.6);
+      };
+
+      const diagram = D.createDiagram({
+        canvas: $("canvas"),
+        svg: $("svg"),
+        viewGroup: $("view"),
+        legend: $("legend"),
+        zoomIn: $("zoom-in"),
+        zoomOut: $("zoom-out"),
+        zoomFit: $("zoom-fit"),
+        onSelectRow: (row) => reveal(row.loc),
+      });
+
+      const show = (index) => {
+        const item = PAYLOAD.templates[index];
+        if (!item) return;
+        $("source-title").textContent = item.label;
+        $("format").textContent = `format: ${item.format}`;
+        $("source").value = item.source;
+        const hasSchema = item.schema !== null;
+        $("schema-panel").hidden = !hasSchema;
+        $("grid").classList.toggle("single", !hasSchema);
+        if (hasSchema) {
+          $("schema-path").textContent = item.schemaLabel ?? "";
+          $("schema").textContent = JSON.stringify(item.schema, null, 2);
+        } else {
+          $("schema-path").textContent = "";
+          $("schema").textContent = "";
+        }
+
+        const fields = hasSchema
+          ? D.fieldRows(item.schema, (_s, path) => item.typeLabels[path] ?? "")
+          : null;
+        const rootKeys = hasSchema ? Object.keys(item.schema.properties ?? {}) : [];
+        const rows = D.templateRows(item.nodes, rootKeys);
+        D.attachDiagnostics(rows, item.diagnostics);
+        diagram.resetFit();
+        diagram.render(fields, rows, { schemaHeading: "DATA DEFINITION" });
+
+        $("diagnostics").innerHTML = item.diagnostics.length
+          ? item.diagnostics
+              .map((d, i) => {
+                const pos = d.loc.file
+                  ? `${D.escapeHtml(d.loc.file)}:${d.loc.line}:${d.loc.column}`
+                  : `${d.loc.line}:${d.loc.column}`;
+                return `<li data-i="${i}"><span class="pos">${pos}</span><span class="code">${D.escapeHtml(d.code)}</span><span>${D.escapeHtml(d.message)}${d.fix ? ' <b class="fixable">fixable</b>' : ""}</span></li>`;
+              })
+              .join("")
+          : `<li class="ok">No problems found. The template is valid.</li>`;
+        $("diagnostics").onclick = (event) => {
+          const li = event.target.closest("li[data-i]");
+          if (li) reveal(item.diagnostics[Number(li.dataset.i)].loc);
+        };
+
+        const limit = item.opsLimit.toLocaleString("en");
+        if (item.diagnostics.length > 0) {
+          const count = item.diagnostics.length;
+          $("stats").innerHTML = `<b>${count}</b> problem${count === 1 ? "" : "s"} · not compiled`;
+        } else if (typeof item.maxOps === "number") {
+          $("stats").innerHTML =
+            `at most <b>${item.maxOps.toLocaleString("en")}</b> of ${limit} operations`;
+        } else {
+          $("stats").innerHTML = `no static bound; stops at <b>${limit}</b> operations`;
+        }
+      };
+
+      if (PAYLOAD.templates.length === 0) {
+        $("content").hidden = true;
+        $("empty").hidden = false;
+        $("template").disabled = true;
+      } else {
+        $("template").innerHTML = PAYLOAD.templates
+          .map((t, i) => {
+            const count = t.diagnostics.length;
+            const suffix = count > 0 ? ` (${count} problem${count === 1 ? "" : "s"})` : "";
+            return `<option value="${i}">${D.escapeHtml(`${t.label}${suffix}`)}</option>`;
+          })
+          .join("");
+        $("template").onchange = (event) => show(Number(event.target.value));
+        show(0);
+      }
+    </script>
+  </body>
+</html>
