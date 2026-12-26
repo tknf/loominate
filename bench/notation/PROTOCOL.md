@@ -67,10 +67,15 @@ Both system prompts share the exact same three-section structure (syntax/format,
 
 ## 4. Models, Trials, and Repair Rounds
 
-- **Models**: 3 Claude models invoked via isolated `claude -p --tools "" --setting-sources "" --no-session-persistence --output-format json`:
-  - `claude-opus-5-6` (`--model opus`)
-  - `claude-sonnet-5-6` (`--model sonnet`)
-  - `claude-haiku-5-5` (`--model haiku`)
+- **API and Models**: 3 Claude models invoked directly via the Anthropic Messages API (`POST https://api.anthropic.com/v1/messages`, `anthropic-version: 2023-06-01`, native `fetch` with no added dependencies) using explicit model IDs:
+  - `claude-opus-5-6`
+  - `claude-sonnet-5-6`
+  - `claude-haiku-5-5`
+- **Request parameters**: Requests include only `model`, `max_tokens: 4096`, `system` (the notation's system prompt), and `messages` (the initial task prompt on Round 1; on repair rounds, the multi-turn conversation history of prior user/assistant messages plus the validation feedback). No `tools`, no prompt caching (`cache_control`), no extended thinking, and no `temperature` override (API default is used). Concurrency is set to `4` (within API rate limits).
+- **Per-call logging and integrity checks**: Every call records `id`, `model`, `usage` (`input_tokens`, `output_tokens`), `stop_reason`, `max_tokens`, and `retries` in JSONL.
+  - **Input-token guard**: If `usage.input_tokens > 2 * o200kPromptTokens` (where `o200kPromptTokens` counts `system` plus all messages in the request), generation aborts immediately with an error rather than continuing or discarding records.
+  - **Retries**: HTTP `429`, `529`, and `5xx` errors (and transient network errors) are retried with exponential backoff (honoring `Retry-After`). Retries are logged and not counted as trials. Responses are never retried or excluded based on their content.
+  - **`max_tokens` truncation**: Responses with `stop_reason === "max_tokens"` are scored as-is and their count is reported.
 - **Trials**: **5 independent trials** per `(task, notation, model)` cell (`20 × 2 × 3 × 5 = 600` paired initial generations).
 - **Repair rounds**: After Round 1, if pre-registration validation fails, the model receives up to **3 repair rounds** (maximum 4 total rounds per trial):
   - **Loominate feedback**: static checker diagnostics JSON (`checkTemplate`), or sample render error if compilation/sample render fails.
@@ -121,8 +126,11 @@ To prevent subjective classification between `spec-deviation` and `wrong-output`
      When `p >= 0.05` (or discordant pairs are insufficient), results are explicitly reported as **no statistically significant difference detected**.
 - **Tokenizers**:
   1. **`o200k_base`** (`gpt-tokenizer`): applied to `bench/templates/*.loom` vs. `bench/liquid.ts`, all generated templates, and all prompt + output text across rounds.
-  2. **Anthropic Claude tokens**: exact `usage` (`input_tokens + cache_creation_input_tokens + cache_read_input_tokens` and `output_tokens`) recorded from every generation/repair call, plus Anthropic's `/v1/messages/count_tokens` API for `bench/templates/*.loom` vs. `bench/liquid.ts` and generated templates when `ANTHROPIC_API_KEY` is provided.
+  2. **Anthropic Claude tokens**: exact `usage.input_tokens` and `usage.output_tokens` recorded from every Messages API response, plus Anthropic's `/v1/messages/count_tokens` API using `claude-sonnet-5-6` for `bench/templates/*.loom` vs. `bench/liquid.ts`, system prompts, and all generated templates.
 
 ## 7. Protocol Amendments
 
-_(None.)_
+### Amendment 1: Switch from `claude` CLI to Direct Anthropic Messages API
+
+- **Defect detected**: Comparing `usage` input tokens (`input_tokens + cache_creation_input_tokens + cache_read_input_tokens`) against `o200kPromptTokens` (median 1,218, max 3,353) on the initial 600-trial run revealed that invoking `claude -p --tools "" --setting-sources ""` still injected ~400,000–460,000 tokens (up to ~910,000 tokens on Haiku) of local Claude Code MCP tool definitions and plugin context into every call ($111.17 total CLI billing across 742 calls). That run produced 19 degenerate responses shorter than 40 characters (such as `thread { }`, `html { }`, `meta_placeholder`, `tag not needed`) and 45 Round 1 `syntax/foreign` plus 36 `syntax/item` errors on Loominate (42 of the 45 on Haiku), indicating that the notation summary was buried under hundreds of thousands of unrelated tokens.
+- **Remediation**: All prior CLI-generated results (`results/haiku.jsonl`, `results/sonnet.jsonl`, `results/opus.jsonl`) and the resulting `RESULTS.md` and `docs/design.md` text are discarded in full. Generation is re-run from scratch through the direct Anthropic Messages API (`POST https://api.anthropic.com/v1/messages`) with an automated hard abort if `usage.input_tokens > 2 * o200kPromptTokens`. Tasks, fixtures, expected outputs, prompts, scoring rules, and statistical tests are unchanged. `count_tokens` is re-run with `claude-sonnet-5-6`.

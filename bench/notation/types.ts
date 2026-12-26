@@ -68,6 +68,16 @@ export type TokenUsage = {
 
 export type RoundRecord = {
   readonly round: number;
+  /** Anthropic Messages API response ID (e.g. `msg_01...`). */
+  readonly id?: string;
+  /** Model ID returned by the API response. */
+  readonly model?: string;
+  /** `max_tokens` parameter sent in the request. */
+  readonly maxTokens?: number;
+  /** `stop_reason` returned by the API (e.g. `end_turn`, `max_tokens`). */
+  readonly stopReason?: string | null;
+  /** Number of transient HTTP 429/529/5xx retries before this response succeeded. */
+  readonly retries?: number;
   readonly prompt: string;
   readonly rawResponse: string;
   readonly template: string;

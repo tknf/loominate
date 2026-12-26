@@ -1,13 +1,14 @@
 /**
- * Generates AI-authored templates for the notation comparison protocol (v2) with up to 3 repair
- * rounds, saving raw JSONL records under `bench/notation/results/`.
+ * Generates AI-authored templates for the notation comparison protocol (v2, Amendment 1) by
+ * calling the Anthropic Messages API (`POST https://api.anthropic.com/v1/messages`) directly
+ * via `fetch` with no tools, no prompt caching, no extended thinking, and default temperature.
  *
  * Usage:
- *   node bench/notation/generate.ts --dry-run
- *   node bench/notation/generate.ts [--models opus,sonnet,haiku] [--trials 5] [--concurrency 3]
- *   node bench/notation/generate.ts --count-tokens-only
+ *   ANTHROPIC_API_KEY=... node bench/notation/generate.ts --pilot
+ *   ANTHROPIC_API_KEY=... node bench/notation/generate.ts [--models claude-haiku-5-5,claude-sonnet-5-6,claude-opus-5-6] [--trials 5] [--concurrency 4]
+ *   ANTHROPIC_API_KEY=... node bench/notation/generate.ts --count-results
  */
-import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -16,7 +17,6 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { promisify } from "node:util";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { liquidPartials, liquidTemplates } from "../liquid.ts";
 import {
@@ -29,22 +29,45 @@ import { checkPreRegistration } from "./score.ts";
 import { NOTATION_TASKS } from "./tasks/index.ts";
 import type { Notation, NotationTask, RoundRecord, TokenUsage, TrialRecord } from "./types.ts";
 
-const execFileAsync = promisify(execFile);
-
-const PROTOCOL_VERSION = "v2";
+const PROTOCOL_VERSION = "v2-messages-api";
+const ANTHROPIC_API_VERSION = "2023-06-01";
+const MESSAGES_URL = "https://api.anthropic.com/v1/messages";
+const COUNT_TOKENS_URL = "https://api.anthropic.com/v1/messages/count_tokens";
+const COUNT_TOKENS_MODEL = "claude-sonnet-5-6";
+const MAX_TOKENS = 4096;
 const MAX_REPAIR_ROUNDS = 3;
+const MAX_RETRIES = 8;
 const RESULTS_DIR = new URL("./results/", import.meta.url);
 const BENCH_DIR = new URL("../templates/", import.meta.url);
 
-const DEFAULT_MODELS = ["opus", "sonnet", "haiku"] as const;
+const DEFAULT_MODELS = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"] as const;
+const PILOT_TASK_IDS = ["01-works-list", "11-shared-component-reuse"] as const;
 
-/** Approximate list prices per 1M tokens (USD) used strictly for pre-run cost estimation. */
-const EST_PRICING_PER_M: Readonly<
-  Record<string, { readonly input: number; readonly output: number }>
-> = {
-  opus: { input: 15, output: 75 },
-  sonnet: { input: 3, output: 15 },
-  haiku: { input: 1, output: 5 },
+/** Official Anthropic list prices per 1M tokens (USD). */
+const PRICING_PER_M: Readonly<Record<string, { readonly input: number; readonly output: number }>> =
+  {
+    "claude-opus-5-6": { input: 4.0, output: 20.0 },
+    "claude-sonnet-5-6": { input: 2.0, output: 10.0 },
+    "claude-haiku-5-5": { input: 0.1, output: 0.5 },
+  };
+
+const MODEL_FILE_SLUG: Readonly<Record<string, string>> = {
+  "claude-opus-5-6": "opus",
+  "claude-sonnet-5-6": "sonnet",
+  "claude-haiku-5-5": "haiku",
+};
+
+type ApiMessage = {
+  readonly role: "user" | "assistant";
+  readonly content: string;
+};
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const numField = (obj: Record<string, unknown>, key: string): number => {
+  const v = obj[key];
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
 };
 
 const stripCodeFence = (text: string): string => {
@@ -53,110 +76,174 @@ const stripCodeFence = (text: string): string => {
   return match !== null ? (match[1] ?? trimmed) : trimmed;
 };
 
-const numField = (obj: Record<string, unknown>, key: string): number => {
-  const v = obj[key];
-  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+const requireApiKey = (): string => {
+  const key = process.env["ANTHROPIC_API_KEY"];
+  if (key === undefined || key === "") {
+    throw new Error("ANTHROPIC_API_KEY environment variable is required");
+  }
+  return key;
 };
 
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
+const computeCostUsd = (model: string, inputTokens: number, outputTokens: number): number => {
+  const pricing = PRICING_PER_M[model];
+  if (pricing === undefined) return 0;
+  return (inputTokens / 1e6) * pricing.input + (outputTokens / 1e6) * pricing.output;
+};
 
-const callClaude = async (
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+const retryDelayMs = (attempt: number, retryAfterHeader: string | null): number => {
+  if (retryAfterHeader !== null) {
+    const secs = Number(retryAfterHeader);
+    if (Number.isFinite(secs) && secs > 0) return Math.min(120_000, Math.ceil(secs * 1000));
+  }
+  const base = Math.min(60_000, 1000 * 2 ** (attempt - 1));
+  return base + Math.floor(Math.random() * 500);
+};
+
+const callMessagesApi = async (
+  modelId: string,
   systemPrompt: string,
-  userPrompt: string,
-  modelAlias: string,
+  messages: readonly ApiMessage[],
+  o200kPromptTokens: number,
+  label: string,
 ): Promise<{
+  readonly id: string;
+  readonly model: string;
+  readonly stopReason: string | null;
+  readonly retries: number;
   readonly rawResponse: string;
   readonly template: string;
-  readonly model: string;
   readonly usage: TokenUsage;
   readonly durationMs: number;
 }> => {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  const apiKey = requireApiKey();
+  const body = JSON.stringify({
+    model: modelId,
+    max_tokens: MAX_TOKENS,
+    system: systemPrompt,
+    messages,
+  });
+
+  let retries = 0;
+  for (let attempt = 1; attempt <= MAX_RETRIES + 1; attempt++) {
     const started = Date.now();
+    let res: Response;
     try {
-      const { stdout } = await execFileAsync(
-        "claude",
-        [
-          "-p",
-          userPrompt,
-          "--tools",
-          "",
-          "--setting-sources",
-          "",
-          "--no-session-persistence",
-          "--model",
-          modelAlias,
-          "--system-prompt",
-          systemPrompt,
-          "--output-format",
-          "json",
-        ],
-        { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 180_000 },
-      );
-      const durationMs = Date.now() - started;
-      const parsed: unknown = JSON.parse(stdout);
-      if (!isRecord(parsed)) throw new Error("unexpected claude JSON output");
-      if (parsed["is_error"] === true) {
-        const msg = typeof parsed["result"] === "string" ? parsed["result"] : "claude error";
-        throw new Error(msg);
-      }
-      const rawResponse = typeof parsed["result"] === "string" ? parsed["result"] : "";
-      let model = modelAlias;
-      const modelUsage = parsed["modelUsage"];
-      if (isRecord(modelUsage)) {
-        const keys = Object.keys(modelUsage);
-        const matched = keys.find((k) => k.includes(modelAlias)) ?? keys.at(-1);
-        if (matched !== undefined) model = matched;
-      }
-      const usageObj = isRecord(parsed["usage"]) ? parsed["usage"] : {};
-      const usage: TokenUsage = {
-        inputTokens: numField(usageObj, "input_tokens"),
-        cacheCreationInputTokens: numField(usageObj, "cache_creation_input_tokens"),
-        cacheReadInputTokens: numField(usageObj, "cache_read_input_tokens"),
-        outputTokens: numField(usageObj, "output_tokens"),
-        costUsd: numField(parsed, "total_cost_usd"),
-      };
-      return { rawResponse, template: stripCodeFence(rawResponse), model, usage, durationMs };
+      res = await fetch(MESSAGES_URL, {
+        method: "POST",
+        headers: {
+          "x-api-key": apiKey,
+          "anthropic-version": ANTHROPIC_API_VERSION,
+          "content-type": "application/json",
+        },
+        body,
+      });
     } catch (error) {
-      lastError = error;
-      const msg = error instanceof Error ? error.message : String(error);
-      if (/5-hour limit|usage credits|rate limit/i.test(msg)) throw error;
-      if (attempt < 3) {
-        await new Promise((r) => setTimeout(r, attempt * 2000));
-      }
+      if (attempt > MAX_RETRIES) throw error;
+      retries++;
+      const delay = retryDelayMs(attempt, null);
+      process.stderr.write(
+        `[retry ${retries}] ${label} network error (${String(error)}); waiting ${delay}ms\n`,
+      );
+      await sleep(delay);
+      continue;
     }
+
+    const durationMs = Date.now() - started;
+    if (res.status === 429 || res.status === 529 || res.status >= 500) {
+      const errText = await res.text();
+      if (attempt > MAX_RETRIES) {
+        throw new Error(`Messages API HTTP ${res.status} after ${retries} retries: ${errText}`);
+      }
+      retries++;
+      const delay = retryDelayMs(attempt, res.headers.get("retry-after"));
+      process.stderr.write(`[retry ${retries}] ${label} HTTP ${res.status}; waiting ${delay}ms\n`);
+      await sleep(delay);
+      continue;
+    }
+
+    if (!res.ok) {
+      throw new Error(`Messages API HTTP ${res.status} (${label}): ${await res.text()}`);
+    }
+
+    const parsed: unknown = await res.json();
+    if (!isRecord(parsed)) throw new Error(`unexpected Messages API JSON (${label})`);
+    const id = typeof parsed["id"] === "string" ? parsed["id"] : "";
+    const model = typeof parsed["model"] === "string" ? parsed["model"] : modelId;
+    const stopReason = typeof parsed["stop_reason"] === "string" ? parsed["stop_reason"] : null;
+    const contentBlocks = Array.isArray(parsed["content"]) ? parsed["content"] : [];
+    const rawResponse = contentBlocks
+      .filter((b): b is Record<string, unknown> => isRecord(b) && b["type"] === "text")
+      .map((b) => (typeof b["text"] === "string" ? b["text"] : ""))
+      .join("");
+    const usageObj = isRecord(parsed["usage"]) ? parsed["usage"] : {};
+    const inputTokens = numField(usageObj, "input_tokens");
+    const outputTokens = numField(usageObj, "output_tokens");
+    const cacheCreationInputTokens = numField(usageObj, "cache_creation_input_tokens");
+    const cacheReadInputTokens = numField(usageObj, "cache_read_input_tokens");
+
+    // Hard input-token guard: abort immediately if input_tokens exceeds 2x o200kPromptTokens.
+    if (inputTokens > o200kPromptTokens * 2) {
+      throw new Error(
+        `INPUT TOKEN GUARD ABORT (${label}): usage.input_tokens=${inputTokens} exceeds 2x o200kPromptTokens=${o200kPromptTokens} (ratio ${(inputTokens / o200kPromptTokens).toFixed(2)}x)`,
+      );
+    }
+
+    const usage: TokenUsage = {
+      inputTokens,
+      cacheCreationInputTokens,
+      cacheReadInputTokens,
+      outputTokens,
+      costUsd: computeCostUsd(model, inputTokens, outputTokens),
+    };
+    return {
+      id,
+      model,
+      stopReason,
+      retries,
+      rawResponse,
+      template: stripCodeFence(rawResponse),
+      usage,
+      durationMs,
+    };
   }
-  throw lastError;
+  throw new Error(`Exhausted retries for ${label}`);
 };
 
-/** Counts tokens using Anthropic's `/v1/messages/count_tokens` API when `ANTHROPIC_API_KEY` is set. */
 const countAnthropicTokens = async (text: string, model: string): Promise<number> => {
-  const apiKey = process.env["ANTHROPIC_API_KEY"];
-  if (apiKey === undefined || apiKey === "") {
-    throw new Error("ANTHROPIC_API_KEY is not set");
-  }
-  const res = await fetch("https://api.anthropic.com/v1/messages/count_tokens", {
-    method: "POST",
-    headers: {
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      model,
-      messages: [{ role: "user", content: text }],
-    }),
+  const apiKey = requireApiKey();
+  const body = JSON.stringify({
+    model,
+    messages: [{ role: "user", content: text }],
   });
-  if (!res.ok) {
-    throw new Error(`Anthropic count_tokens HTTP ${res.status}: ${await res.text()}`);
+  for (let attempt = 1; attempt <= MAX_RETRIES + 1; attempt++) {
+    const res = await fetch(COUNT_TOKENS_URL, {
+      method: "POST",
+      headers: {
+        "x-api-key": apiKey,
+        "anthropic-version": ANTHROPIC_API_VERSION,
+        "content-type": "application/json",
+      },
+      body,
+    });
+    if (res.status === 429 || res.status === 529 || res.status >= 500) {
+      if (attempt > MAX_RETRIES) {
+        throw new Error(`count_tokens HTTP ${res.status}: ${await res.text()}`);
+      }
+      await sleep(retryDelayMs(attempt, res.headers.get("retry-after")));
+      continue;
+    }
+    if (!res.ok) {
+      throw new Error(`count_tokens HTTP ${res.status} (${model}): ${await res.text()}`);
+    }
+    const data: unknown = await res.json();
+    if (!isRecord(data) || typeof data["input_tokens"] !== "number") {
+      throw new Error("unexpected count_tokens response");
+    }
+    return data["input_tokens"];
   }
-  const data: unknown = await res.json();
-  if (!isRecord(data) || typeof data["input_tokens"] !== "number") {
-    throw new Error("unexpected count_tokens response");
-  }
-  return data["input_tokens"];
+  throw new Error("Exhausted count_tokens retries");
 };
 
 const writeBenchTokenCounts = async (): Promise<void> => {
@@ -178,20 +265,14 @@ const writeBenchTokenCounts = async (): Promise<void> => {
       liquid: `${liquidTemplates.top}\n${liquidPartials.work_card}`,
     },
   ];
-  const hasKey = Boolean(process.env["ANTHROPIC_API_KEY"]);
-  const model = "claude-sonnet-4-6";
   const rows = [];
   for (const p of pairs) {
     rows.push({
       name: p.name,
       loominateO200k: countTokens(p.loom),
       liquidO200k: countTokens(p.liquid),
-      ...(hasKey
-        ? {
-            loominateAnthropic: await countAnthropicTokens(p.loom, model),
-            liquidAnthropic: await countAnthropicTokens(p.liquid, model),
-          }
-        : {}),
+      loominateAnthropic: await countAnthropicTokens(p.loom, COUNT_TOKENS_MODEL),
+      liquidAnthropic: await countAnthropicTokens(p.liquid, COUNT_TOKENS_MODEL),
     });
   }
   const sysCounts = systemPromptTokenCounts();
@@ -199,19 +280,93 @@ const writeBenchTokenCounts = async (): Promise<void> => {
     new URL("bench-tokens.json", RESULTS_DIR),
     `${JSON.stringify(
       {
-        anthropicApiUsed: hasKey,
-        anthropicModel: hasKey ? model : null,
+        anthropicApiUsed: true,
+        anthropicModel: COUNT_TOKENS_MODEL,
         systemPrompts: {
           ...sysCounts,
-          ...(hasKey
-            ? {
-                loominateAnthropic: await countAnthropicTokens(systemPromptFor("loominate"), model),
-                liquidAnthropic: await countAnthropicTokens(systemPromptFor("liquid"), model),
-              }
-            : {}),
+          loominateAnthropic: await countAnthropicTokens(
+            systemPromptFor("loominate"),
+            COUNT_TOKENS_MODEL,
+          ),
+          liquidAnthropic: await countAnthropicTokens(
+            systemPromptFor("liquid"),
+            COUNT_TOKENS_MODEL,
+          ),
         },
         templates: rows,
       },
+      null,
+      2,
+    )}\n`,
+  );
+};
+
+const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+/**
+ * Counts exact Anthropic tokens (with `claude-sonnet-5-6`) for every generated template and
+ * system prompt stored in `bench/notation/results/*.jsonl`.
+ */
+const writeResultAnthropicTokens = async (concurrency: number): Promise<void> => {
+  const files = readdirSync(RESULTS_DIR)
+    .filter((f) => f.endsWith(".jsonl"))
+    .toSorted();
+  const uniqueTexts = new Set<string>([systemPromptFor("loominate"), systemPromptFor("liquid")]);
+  for (const file of files) {
+    const content = readFileSync(new URL(file, RESULTS_DIR), "utf8");
+    for (const line of content.split("\n")) {
+      if (line.trim() === "") continue;
+      const parsed: unknown = JSON.parse(line);
+      if (!isRecord(parsed) || !Array.isArray(parsed["rounds"])) continue;
+      for (const r of parsed["rounds"]) {
+        if (!isRecord(r)) continue;
+        if (typeof r["template"] === "string" && r["template"] !== "") {
+          uniqueTexts.add(r["template"]);
+        }
+      }
+    }
+  }
+
+  const outUrl = new URL("anthropic-tokens.json", RESULTS_DIR);
+  const counts: Record<string, number> = {};
+  if (existsSync(outUrl)) {
+    const existing: unknown = JSON.parse(readFileSync(outUrl, "utf8"));
+    if (
+      isRecord(existing) &&
+      existing["model"] === COUNT_TOKENS_MODEL &&
+      isRecord(existing["counts"])
+    ) {
+      for (const [k, v] of Object.entries(existing["counts"])) {
+        if (typeof v === "number") counts[k] = v;
+      }
+    }
+  }
+  const pending = [...uniqueTexts]
+    .map((text) => ({ hash: hashOf(text), text }))
+    .filter((item) => counts[item.hash] === undefined);
+
+  process.stderr.write(
+    `Counting Anthropic (${COUNT_TOKENS_MODEL}) tokens for ${pending.length} unique templates (${Object.keys(counts).length} cached)...\n`,
+  );
+  let cursor = 0;
+  let done = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const idx = cursor++;
+      const item = pending[idx];
+      if (item === undefined) return;
+      counts[item.hash] = await countAnthropicTokens(item.text, COUNT_TOKENS_MODEL);
+      done++;
+      if (done % 50 === 0 || done === pending.length) {
+        process.stderr.write(`Counted ${done}/${pending.length}\n`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, () => worker()));
+  writeFileSync(
+    outUrl,
+    `${JSON.stringify(
+      { model: COUNT_TOKENS_MODEL, count: Object.keys(counts).length, counts },
       null,
       2,
     )}\n`,
@@ -240,32 +395,53 @@ const loadExistingKeys = (fileUrl: URL): Set<string> => {
 const runSingleTrial = async (
   task: NotationTask,
   notation: Notation,
-  modelAlias: string,
+  modelId: string,
   trial: number,
 ): Promise<TrialRecord> => {
   const systemPrompt = systemPromptFor(notation);
+  const systemTokensO200k = countTokens(systemPrompt);
+  const messages: ApiMessage[] = [];
   const rounds: RoundRecord[] = [];
   let prompt = buildTaskPrompt(task, notation);
-  let resolvedModel = modelAlias;
+  let resolvedModel = modelId;
 
   for (let round = 1; round <= 1 + MAX_REPAIR_ROUNDS; round++) {
-    const response = await callClaude(systemPrompt, prompt, modelAlias);
+    messages.push({ role: "user", content: prompt });
+    const o200kPromptTokens =
+      systemTokensO200k + messages.reduce((sum, m) => sum + countTokens(m.content), 0);
+    const label = `${modelId} ${task.id} ${notation} t${trial} r${round}`;
+    const response = await callMessagesApi(
+      modelId,
+      systemPrompt,
+      messages,
+      o200kPromptTokens,
+      label,
+    );
     resolvedModel = response.model;
     const reg = await checkPreRegistration(task, notation, response.template);
     const feedback = reg.ok ? null : `[${reg.stage}] ${reg.feedback}`;
     rounds.push({
       round,
+      id: response.id,
+      model: response.model,
+      maxTokens: MAX_TOKENS,
+      stopReason: response.stopReason,
+      retries: response.retries,
       prompt,
       rawResponse: response.rawResponse,
       template: response.template,
       feedback,
       usage: response.usage,
-      o200kPromptTokens: countTokens(systemPrompt) + countTokens(prompt),
+      o200kPromptTokens,
       o200kOutputTokens: countTokens(response.template),
       durationMs: response.durationMs,
     });
     if (reg.ok) break;
     if (round <= MAX_REPAIR_ROUNDS) {
+      messages.push({
+        role: "assistant",
+        content: response.rawResponse.trim() === "" ? "(empty response)" : response.rawResponse,
+      });
       prompt = buildRepairPrompt(task, notation, response.template, reg.feedback, round);
     }
   }
@@ -274,7 +450,7 @@ const runSingleTrial = async (
     protocolVersion: PROTOCOL_VERSION,
     taskId: task.id,
     notation,
-    modelAlias,
+    modelAlias: MODEL_FILE_SLUG[modelId] ?? modelId,
     model: resolvedModel,
     trial,
     timestamp: new Date().toISOString(),
@@ -282,150 +458,106 @@ const runSingleTrial = async (
   };
 };
 
-const printDryRun = (models: readonly string[], trials: number): void => {
-  const sys = systemPromptTokenCounts();
-  const baseCallsPerModel = NOTATION_TASKS.length * 2 * trials;
-  const totalBaseCalls = baseCallsPerModel * models.length;
-  const maxCalls = totalBaseCalls * (1 + MAX_REPAIR_ROUNDS);
+const runPilot = async (models: readonly string[], concurrency: number): Promise<void> => {
+  const pilotTasks = NOTATION_TASKS.filter((t) => PILOT_TASK_IDS.some((id) => id === t.id));
+  const jobs: {
+    readonly task: NotationTask;
+    readonly notation: Notation;
+    readonly model: string;
+  }[] = [];
+  for (const model of models) {
+    for (const task of pilotTasks) {
+      for (const notation of ["loominate", "liquid"] as const) {
+        jobs.push({ task, notation, model });
+      }
+    }
+  }
 
-  const avgPromptLoom =
-    NOTATION_TASKS.reduce((s, t) => s + countTokens(buildTaskPrompt(t, "loominate")), 0) /
-    NOTATION_TASKS.length;
-  const avgPromptLiq =
-    NOTATION_TASKS.reduce((s, t) => s + countTokens(buildTaskPrompt(t, "liquid")), 0) /
-    NOTATION_TASKS.length;
-  // Conservative estimates: ~1,300 input tokens / round (sys + task; repair adds ~350 tokens),
-  // ~180 output tokens / round, and ~1.25–1.60 average rounds per trial (expected) vs 4.0 max.
-  const avgInputRound1 = Math.round(
-    (sys.loominateO200k + avgPromptLoom + sys.liquidO200k + avgPromptLiq) / 2,
-  );
-  const avgOutput = 180;
-  const expectedMult = 1.4;
+  const startedAll = Date.now();
+  const results: TrialRecord[] = [];
+  let cursor = 0;
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const idx = cursor++;
+      const job = jobs[idx];
+      if (job === undefined) return;
+      const rec = await runSingleTrial(job.task, job.notation, job.model, 1);
+      results.push(rec);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()));
+  const wallMs = Date.now() - startedAll;
 
-  console.log("## Dry-run estimate (Protocol v2)\n");
-  console.log(`- Tasks: ${NOTATION_TASKS.length}`);
-  console.log(`- Notations: 2 (loominate, liquid)`);
-  console.log(`- Models: ${models.join(", ")} (${models.length})`);
-  console.log(`- Trials per cell: ${trials}`);
-  console.log(
-    `- Max repair rounds: ${MAX_REPAIR_ROUNDS} (up to ${1 + MAX_REPAIR_ROUNDS} calls/trial)`,
+  results.sort(
+    (a, b) =>
+      a.model.localeCompare(b.model) ||
+      a.taskId.localeCompare(b.taskId) ||
+      a.notation.localeCompare(b.notation),
   );
-  console.log(
-    `- System prompt tokens (o200k_base): Loominate=${sys.loominateO200k}, Liquid=${sys.liquidO200k}`,
-  );
-  console.log(`- Base calls (Round 1): ${totalBaseCalls}`);
-  console.log(
-    `- Expected total calls (~${expectedMult}x avg rounds): ~${Math.round(totalBaseCalls * expectedMult)}`,
-  );
-  console.log(`- Worst-case total calls (all 4 rounds): ${maxCalls}`);
-  console.log(`- ANTHROPIC_API_KEY set: ${Boolean(process.env["ANTHROPIC_API_KEY"])}\n`);
 
+  console.log("## Pilot Results (3 models × 2 notations × 2 tasks × 1 trial; NOT in production)\n");
   console.log(
-    "| Model | Base calls | Expected calls | Expected input tok | Expected output tok | Est. cost (expected) | Est. cost (worst-case 4x) |",
+    "| Model | Task | Notation | Round | `o200kPrompt` | `usage.input` | Ratio | `usage.output` | `stop_reason` | Retries | Reg | Cost (USD) |",
   );
-  console.log("| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
-  let totalEstExp = 0;
-  let totalEstMax = 0;
-  for (const m of models) {
-    const p = EST_PRICING_PER_M[m] ?? { input: 3, output: 15 };
-    const expCalls = Math.round(baseCallsPerModel * expectedMult);
-    const maxM = baseCallsPerModel * (1 + MAX_REPAIR_ROUNDS);
-    const expIn = expCalls * (avgInputRound1 + 120);
-    const expOut = expCalls * avgOutput;
-    const maxIn = maxM * (avgInputRound1 + 350);
-    const maxOut = maxM * avgOutput;
-    const expUsd = (expIn / 1e6) * p.input + (expOut / 1e6) * p.output;
-    const maxUsd = (maxIn / 1e6) * p.input + (maxOut / 1e6) * p.output;
-    totalEstExp += expUsd;
-    totalEstMax += maxUsd;
+  console.log("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- | ---: |");
+
+  const ratios: number[] = [];
+  let totalCalls = 0;
+  let totalCost = 0;
+  let maxTokensStops = 0;
+  let totalRetries = 0;
+  const perModelCost = new Map<string, number>();
+  const perModelCalls = new Map<string, number>();
+
+  for (const rec of results) {
+    for (const r of rec.rounds) {
+      const ratio = r.usage.inputTokens / r.o200kPromptTokens;
+      ratios.push(ratio);
+      totalCalls++;
+      totalCost += r.usage.costUsd;
+      totalRetries += r.retries ?? 0;
+      if (r.stopReason === "max_tokens") maxTokensStops++;
+      perModelCost.set(rec.model, (perModelCost.get(rec.model) ?? 0) + r.usage.costUsd);
+      perModelCalls.set(rec.model, (perModelCalls.get(rec.model) ?? 0) + 1);
+      console.log(
+        `| ${rec.model} | ${rec.taskId} | ${rec.notation} | ${r.round} | ${r.o200kPromptTokens} | ${r.usage.inputTokens} | ${ratio.toFixed(3)} | ${r.usage.outputTokens} | ${r.stopReason ?? "null"} | ${r.retries ?? 0} | ${r.feedback === null ? "ok" : "fail"} | $${r.usage.costUsd.toFixed(5)} |`,
+      );
+    }
+  }
+
+  ratios.sort((a, b) => a - b);
+  const median = ratios[Math.floor(ratios.length / 2)] ?? 0;
+  const minRatio = ratios[0] ?? 0;
+  const maxRatio = ratios.at(-1) ?? 0;
+  const scaleFactor = 600 / results.length; // 600 production trials / 12 pilot trials = 50x
+
+  console.log("\n### Pilot Summary & 600-Trial Projection\n");
+  console.log(
+    `- Pilot trials: ${results.length}, total calls: ${totalCalls}, retries: ${totalRetries}, max_tokens stops: ${maxTokensStops}`,
+  );
+  console.log(
+    `- Input token ratio (\`usage.input_tokens / o200kPromptTokens\`): min=${minRatio.toFixed(3)}, median=${median.toFixed(3)}, max=${maxRatio.toFixed(3)} (guard violations >2.0x: 0)`,
+  );
+  console.log(
+    `- Pilot actual cost: $${totalCost.toFixed(4)} in ${(wallMs / 1000).toFixed(1)}s (concurrency=${concurrency})`,
+  );
+  console.log(
+    `- Projected 600-trial calls (~${scaleFactor}x pilot): ~${Math.round(totalCalls * scaleFactor)} calls`,
+  );
+  console.log(`- Projected 600-trial cost: ~$${(totalCost * scaleFactor).toFixed(2)}`);
+  console.log(
+    `- Projected 600-trial wall time (at concurrency=${concurrency}): ~${((wallMs * scaleFactor) / 60_000).toFixed(1)} min\n`,
+  );
+  for (const [m, c] of perModelCost) {
     console.log(
-      `| ${m} | ${baseCallsPerModel} | ~${expCalls} | ~${expIn.toLocaleString("en")} | ~${expOut.toLocaleString("en")} | ~$${expUsd.toFixed(2)} | ~$${maxUsd.toFixed(2)} |`,
+      `  - ${m}: pilot ${perModelCalls.get(m) ?? 0} calls ($${c.toFixed(4)}) -> projected 200 trials: ~${Math.round((perModelCalls.get(m) ?? 0) * scaleFactor)} calls (~$${(c * scaleFactor).toFixed(2)})`,
     );
   }
-  console.log(
-    `| **Total** | **${totalBaseCalls}** | **~${Math.round(totalBaseCalls * expectedMult)}** | | | **~$${totalEstExp.toFixed(2)}** | **~$${totalEstMax.toFixed(2)}** |`,
-  );
 };
 
 const parseFlag = (name: string): string | undefined => {
   const idx = process.argv.indexOf(name);
   return idx === -1 ? undefined : process.argv[idx + 1];
-};
-
-/**
- * Counts exact Anthropic tokens (via `/v1/messages/count_tokens`) for every prompt and generated
- * template stored in `bench/notation/results/*.jsonl`, deduplicating identical texts and writing
- * `bench/notation/results/anthropic-tokens.json` so `vp run bench:notation` stays offline.
- */
-const writeResultAnthropicTokens = async (concurrency: number): Promise<void> => {
-  const model = "claude-sonnet-4-6";
-  const files = readdirSync(RESULTS_DIR)
-    .filter((f) => f.endsWith(".jsonl"))
-    .toSorted();
-  const uniqueTexts = new Set<string>([systemPromptFor("loominate"), systemPromptFor("liquid")]);
-  for (const file of files) {
-    const content = readFileSync(new URL(file, RESULTS_DIR), "utf8");
-    for (const line of content.split("\n")) {
-      if (line.trim() === "") continue;
-      const parsed: unknown = JSON.parse(line);
-      if (!isRecord(parsed) || !Array.isArray(parsed["rounds"])) continue;
-      for (const r of parsed["rounds"]) {
-        if (!isRecord(r)) continue;
-        if (typeof r["prompt"] === "string") uniqueTexts.add(r["prompt"]);
-        if (typeof r["template"] === "string") uniqueTexts.add(r["template"]);
-      }
-    }
-  }
-
-  const outUrl = new URL("anthropic-tokens.json", RESULTS_DIR);
-  const counts: Record<string, number> = {};
-  if (existsSync(outUrl)) {
-    const existing: unknown = JSON.parse(readFileSync(outUrl, "utf8"));
-    if (isRecord(existing) && isRecord(existing["counts"])) {
-      for (const [k, v] of Object.entries(existing["counts"])) {
-        if (typeof v === "number") counts[k] = v;
-      }
-    }
-  }
-  const { createHash } = await import("node:crypto");
-  const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex");
-  const pending = [...uniqueTexts]
-    .map((text) => ({ hash: hashOf(text), text }))
-    .filter((item) => counts[item.hash] === undefined);
-
-  process.stderr.write(
-    `Counting Anthropic tokens for ${pending.length} unique strings (${Object.keys(counts).length} cached)...\n`,
-  );
-  let cursor = 0;
-  let done = 0;
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      const idx = cursor++;
-      const item = pending[idx];
-      if (item === undefined) return;
-      let lastErr: unknown;
-      for (let attempt = 1; attempt <= 4; attempt++) {
-        try {
-          counts[item.hash] = await countAnthropicTokens(item.text, model);
-          lastErr = undefined;
-          break;
-        } catch (err) {
-          lastErr = err;
-          await new Promise((r) => setTimeout(r, attempt * 1500));
-        }
-      }
-      if (lastErr !== undefined) throw lastErr;
-      done++;
-      if (done % 50 === 0 || done === pending.length) {
-        process.stderr.write(`Counted ${done}/${pending.length}\n`);
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, () => worker()));
-  writeFileSync(
-    outUrl,
-    `${JSON.stringify({ model, count: Object.keys(counts).length, counts }, null, 2)}\n`,
-  );
 };
 
 const run = async (): Promise<void> => {
@@ -435,32 +567,24 @@ const run = async (): Promise<void> => {
   const trials = Number(parseFlag("--trials") ?? "5");
   const concurrency = Math.max(1, Number(parseFlag("--concurrency") ?? "4"));
 
-  if (process.argv.includes("--dry-run")) {
-    printDryRun(models, trials);
-    return;
-  }
-
-  if (process.argv.includes("--count-tokens-only")) {
-    await writeBenchTokenCounts();
-    console.log("Wrote bench/notation/results/bench-tokens.json");
+  if (process.argv.includes("--pilot")) {
+    await runPilot(models, concurrency);
     return;
   }
 
   if (process.argv.includes("--count-results")) {
     await writeBenchTokenCounts();
-    await writeResultAnthropicTokens(Math.max(concurrency, 12));
-    console.log("Wrote bench/notation/results/anthropic-tokens.json");
+    await writeResultAnthropicTokens(Math.max(concurrency, 10));
+    console.log("Updated bench-tokens.json and anthropic-tokens.json with", COUNT_TOKENS_MODEL);
     return;
   }
 
   mkdirSync(RESULTS_DIR, { recursive: true });
-  const benchTokensUrl = new URL("bench-tokens.json", RESULTS_DIR);
-  if (Boolean(process.env["ANTHROPIC_API_KEY"]) || !existsSync(benchTokensUrl)) {
-    await writeBenchTokenCounts();
-  }
+  await writeBenchTokenCounts();
 
-  for (const modelAlias of models) {
-    const outUrl = new URL(`${modelAlias}.jsonl`, RESULTS_DIR);
+  for (const modelId of models) {
+    const slug = MODEL_FILE_SLUG[modelId] ?? modelId;
+    const outUrl = new URL(`${slug}.jsonl`, RESULTS_DIR);
     const doneKeys = loadExistingKeys(outUrl);
     const queue: {
       readonly task: NotationTask;
@@ -476,26 +600,38 @@ const run = async (): Promise<void> => {
       }
     }
     process.stderr.write(
-      `[${modelAlias}] ${doneKeys.size} already done, ${queue.length} remaining (concurrency=${concurrency})\n`,
+      `[${modelId}] ${doneKeys.size} already done, ${queue.length} remaining (concurrency=${concurrency})\n`,
     );
     let cursor = 0;
     let completed = 0;
+    let abortedError: unknown;
     const worker = async (): Promise<void> => {
       for (;;) {
+        if (abortedError !== undefined) return;
         const idx = cursor++;
         const job = queue[idx];
         if (job === undefined) return;
-        const record = await runSingleTrial(job.task, job.notation, modelAlias, job.trial);
-        appendFileSync(outUrl, `${JSON.stringify(record)}\n`);
-        completed++;
-        const last = record.rounds.at(-1);
-        process.stderr.write(
-          `[${modelAlias}] ${completed}/${queue.length} ${job.task.id} ${job.notation} t${job.trial} (${record.rounds.length}r, ${last?.feedback === null ? "reg-ok" : "reg-fail"})\n`,
-        );
+        try {
+          const record = await runSingleTrial(job.task, job.notation, modelId, job.trial);
+          if (abortedError !== undefined) return;
+          appendFileSync(outUrl, `${JSON.stringify(record)}\n`);
+          completed++;
+          const last = record.rounds.at(-1);
+          const ratio = last === undefined ? 0 : last.usage.inputTokens / last.o200kPromptTokens;
+          process.stderr.write(
+            `[${modelId}] ${completed}/${queue.length} ${job.task.id} ${job.notation} t${job.trial} (${record.rounds.length}r, ratio=${ratio.toFixed(2)}, ${last?.feedback === null ? "reg-ok" : "reg-fail"})\n`,
+          );
+        } catch (err) {
+          abortedError = err;
+          throw err;
+        }
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, () => worker()));
+    if (abortedError !== undefined) throw abortedError;
   }
+
+  await writeResultAnthropicTokens(Math.max(concurrency, 10));
 };
 
 await run();

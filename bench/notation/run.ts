@@ -1,8 +1,9 @@
 /**
- * Offline aggregator for the notation comparison benchmark (Protocol v2).
+ * Offline aggregator for the notation comparison benchmark (Protocol v2, Amendment 1).
  * Reads raw JSONL trial records from `bench/notation/results/*.jsonl`, scores every round
  * deterministically without calling any AI, computes Wilson 95% confidence intervals and exact
- * two-sided McNemar's tests, and writes `bench/notation/RESULTS.md`.
+ * two-sided McNemar's tests, checks input-token ratios and degenerate responses, and writes
+ * `bench/notation/RESULTS.md`.
  *
  * Usage:
  *   vp run bench:notation
@@ -46,6 +47,11 @@ type BenchTokenFile = {
     readonly loominateAnthropic?: number;
     readonly liquidAnthropic?: number;
   }[];
+};
+
+type AnthropicCountCache = {
+  readonly model: string;
+  readonly counts: Readonly<Record<string, number>>;
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -112,6 +118,29 @@ const loadBenchTokens = (): BenchTokenFile => {
       liquidO200k: countTokens(p.liquid),
     })),
   };
+};
+
+const loadAnthropicCounts = (): AnthropicCountCache | undefined => {
+  const url = new URL("anthropic-tokens.json", RESULTS_DIR);
+  if (!existsSync(url)) return undefined;
+  const parsed: unknown = JSON.parse(readFileSync(url, "utf8"));
+  if (!isRecord(parsed) || typeof parsed["model"] !== "string" || !isRecord(parsed["counts"])) {
+    return undefined;
+  }
+  const counts: Record<string, number> = {};
+  for (const [k, v] of Object.entries(parsed["counts"])) {
+    if (typeof v === "number") counts[k] = v;
+  }
+  return { model: parsed["model"], counts };
+};
+
+const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+const medianOf = (sorted: readonly number[]): number => {
+  if (sorted.length === 0) return 0;
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid] ?? 0;
+  return ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
 };
 
 const renderBreakdownTable = (
@@ -223,27 +252,6 @@ const renderPairedSection = (
   return lines;
 };
 
-type AnthropicCountCache = {
-  readonly model: string;
-  readonly counts: Readonly<Record<string, number>>;
-};
-
-const loadAnthropicCounts = (): AnthropicCountCache | undefined => {
-  const url = new URL("anthropic-tokens.json", RESULTS_DIR);
-  if (!existsSync(url)) return undefined;
-  const parsed: unknown = JSON.parse(readFileSync(url, "utf8"));
-  if (!isRecord(parsed) || typeof parsed["model"] !== "string" || !isRecord(parsed["counts"])) {
-    return undefined;
-  }
-  const counts: Record<string, number> = {};
-  for (const [k, v] of Object.entries(parsed["counts"])) {
-    if (typeof v === "number") counts[k] = v;
-  }
-  return { model: parsed["model"], counts };
-};
-
-const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex");
-
 const run = async (): Promise<void> => {
   const taskMap = new Map(NOTATION_TASKS.map((t) => [t.id, t]));
   const trials = loadTrials();
@@ -270,9 +278,9 @@ const run = async (): Promise<void> => {
 
   const models = [...new Set(scored.map((s) => s.record.model))].toSorted();
   const md: string[] = [
-    "# Notation Comparison Results (Protocol v2)",
+    "# Notation Comparison Results (Protocol v2 — Messages API)",
     "",
-    "Generated offline by `vp run bench:notation` from raw trial logs in `bench/notation/results/*.jsonl` under the protocol locked in [`PROTOCOL.md`](./PROTOCOL.md).",
+    "Generated offline by `vp run bench:notation` from raw Messages API trial logs in `bench/notation/results/*.jsonl` under [`PROTOCOL.md`](./PROTOCOL.md).",
     "",
     "## 1. Benchmark Template Token Counts",
     "",
@@ -290,7 +298,7 @@ const run = async (): Promise<void> => {
     );
   } else {
     md.push(
-      "Tokenizer: `o200k_base` (`gpt-tokenizer`). Anthropic `count_tokens` API was not available (`ANTHROPIC_API_KEY` unset); Claude token totals for generated templates and repair rounds are reported from Claude CLI `usage` below.",
+      "Tokenizer: `o200k_base` (`gpt-tokenizer`).",
       "",
       "| Template | Loominate (`o200k`) | LiquidJS (`o200k`) | Ratio (`o200k`) |",
       "| --- | ---: | ---: | ---: |",
@@ -335,7 +343,7 @@ const run = async (): Promise<void> => {
   md.push(
     "",
     sysLoomAnthropic !== undefined && sysLiqAnthropic !== undefined
-      ? `System prompt token counts: Loominate **${sysTokens.loominateO200k}** (\`o200k_base\`) / **${sysLoomAnthropic}** (Anthropic), LiquidJS **${sysTokens.liquidO200k}** (\`o200k_base\`) / **${sysLiqAnthropic}** (Anthropic).`
+      ? `System prompt token counts: Loominate **${sysTokens.loominateO200k}** (\`o200k_base\`) / **${sysLoomAnthropic}** (Anthropic \`${anthropicCache?.model}\`), LiquidJS **${sysTokens.liquidO200k}** (\`o200k_base\`) / **${sysLiqAnthropic}** (Anthropic \`${anthropicCache?.model}\`).`
       : `System prompt token counts (\`o200k_base\`): Loominate **${sysTokens.loominateO200k}**, LiquidJS **${sysTokens.liquidO200k}**.`,
     "",
   );
@@ -367,58 +375,46 @@ const run = async (): Promise<void> => {
     "## 4. Token Usage and Cost Across Generation + Repair Rounds",
     "",
     anthropicCache !== undefined
-      ? `Both \`o200k_base\` (\`gpt-tokenizer\`) and Anthropic \`count_tokens\` API (\`${anthropicCache.model}\`) measure pure prompt + generated template tokens (excluding Claude Code CLI harness context). CLI \`Cost (USD)\` reflects raw Claude CLI session accounting including CLI harness cache.`
-      : "Pure prompt + template tokens measured with `o200k_base`; CLI `Cost (USD)` reflects raw Claude CLI session accounting.",
+      ? `Final template tokens are measured with both \`o200k_base\` (\`gpt-tokenizer\`) and Anthropic \`count_tokens\` API (\`${anthropicCache.model}\`). Total I/O (Anthropic) uses exact Messages API \`usage.input_tokens + usage.output_tokens\` across all rounds.`
+      : "Total I/O (Anthropic) uses exact Messages API `usage.input_tokens + usage.output_tokens` across all rounds.",
     "",
-    anthropicCache !== undefined
-      ? "| Model | Notation | Trials | Total rounds | Final templates (`o200k`) | Final templates (Anthropic) | Total I/O (`o200k`) | Total I/O (Anthropic) | CLI cost (USD) |"
-      : "| Model | Notation | Trials | Total rounds | Final templates (`o200k`) | Total I/O (`o200k`) | Claude output tokens | CLI cost (USD) |",
-    anthropicCache !== undefined
-      ? "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
-      : "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    "| Model | Notation | Trials | Calls | Final templates (`o200k`) | Final templates (Anthropic) | Total I/O (`o200k`) | Total I/O (Anthropic API `usage`) | Cost (USD) |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
   );
 
-  const countA = (text: string): number => anthropicCache?.counts[hashOf(text)] ?? 0;
+  const countTemplateAnthropic = (text: string): number =>
+    anthropicCache?.counts[hashOf(text)] ?? 0;
 
   const addTokenRow = (
     labelModel: string,
     notation: Notation,
     subset: readonly ScoredTrial[],
   ): void => {
-    const sysText = systemPromptFor(notation);
-    const sysA = countA(sysText);
-    let totalRounds = 0;
+    let totalCalls = 0;
     let finalTplO200k = 0;
     let finalTplAnthropic = 0;
     let totalIoO200k = 0;
     let totalIoAnthropic = 0;
-    let claudeOut = 0;
     let costUsd = 0;
     for (const s of subset) {
-      totalRounds += s.record.rounds.length;
+      totalCalls += s.record.rounds.length;
       const last = s.record.rounds.at(-1);
       finalTplO200k += last?.o200kOutputTokens ?? 0;
-      if (last !== undefined && anthropicCache !== undefined) {
-        finalTplAnthropic += countA(last.template);
+      if (last !== undefined) {
+        finalTplAnthropic +=
+          anthropicCache !== undefined
+            ? countTemplateAnthropic(last.template)
+            : last.usage.outputTokens;
       }
       for (const r of s.record.rounds) {
         totalIoO200k += r.o200kPromptTokens + r.o200kOutputTokens;
-        if (anthropicCache !== undefined) {
-          totalIoAnthropic += sysA + countA(r.prompt) + countA(r.template);
-        }
-        claudeOut += r.usage.outputTokens;
+        totalIoAnthropic += r.usage.inputTokens + r.usage.outputTokens;
         costUsd += r.usage.costUsd;
       }
     }
-    if (anthropicCache !== undefined) {
-      md.push(
-        `| ${labelModel} | ${notation} | ${subset.length} | ${totalRounds} | ${finalTplO200k.toLocaleString("en")} | ${finalTplAnthropic.toLocaleString("en")} | ${totalIoO200k.toLocaleString("en")} | ${totalIoAnthropic.toLocaleString("en")} | $${costUsd.toFixed(2)} |`,
-      );
-    } else {
-      md.push(
-        `| ${labelModel} | ${notation} | ${subset.length} | ${totalRounds} | ${finalTplO200k.toLocaleString("en")} | ${totalIoO200k.toLocaleString("en")} | ${claudeOut.toLocaleString("en")} | $${costUsd.toFixed(2)} |`,
-      );
-    }
+    md.push(
+      `| ${labelModel} | ${notation} | ${subset.length} | ${totalCalls} | ${finalTplO200k.toLocaleString("en")} | ${finalTplAnthropic.toLocaleString("en")} | ${totalIoO200k.toLocaleString("en")} | ${totalIoAnthropic.toLocaleString("en")} | $${costUsd.toFixed(4)} |`,
+    );
   };
 
   for (const model of models) {
@@ -491,23 +487,26 @@ const run = async (): Promise<void> => {
     md.push("");
   }
 
-  // Check for quoted-attribute-expression mistake in LiquidJS (to evaluate design.md's claim)
-  const liquidQuotedAttrBugs = scored.filter(
-    (s) =>
-      s.record.notation === "liquid" &&
-      s.round1.category !== "pass" &&
-      /\b[a-z-]+="[^"]*\{\{[^}]+\}\}[^"]*"/.test(s.record.rounds[0]?.template ?? ""),
-  ).length;
-  const loomQuotedAttrBugs = scored.filter(
-    (s) =>
-      s.record.notation === "loominate" &&
-      (s.record.rounds[0]?.feedback ?? "").includes("syntax/quoted-expression"),
-  ).length;
+  // Call integrity metrics
+  const allRounds = scored.flatMap((s) => s.record.rounds);
+  const ratios = allRounds
+    .map((r) => (r.o200kPromptTokens > 0 ? r.usage.inputTokens / r.o200kPromptTokens : 0))
+    .toSorted((a, b) => a - b);
+  const guardViolations = ratios.filter((x) => x > 2).length;
+  const maxTokensCount = allRounds.filter((r) => r.stopReason === "max_tokens").length;
+  const shortTemplates = allRounds.filter((r) => r.template.trim().length < 40).length;
+  const totalRetries = allRounds.reduce((sum, r) => sum + (r.retries ?? 0), 0);
+  const totalCalls = allRounds.length;
+  const totalCost = allRounds.reduce((sum, r) => sum + r.usage.costUsd, 0);
+
   md.push(
-    "## 7. Diagnostic Notes",
+    "## 7. API Call Integrity and Diagnostics",
     "",
-    `- Round 1 Loominate \`syntax/quoted-expression\` occurrences: **${loomQuotedAttrBugs}** of ${scored.filter((s) => s.record.notation === "loominate").length} trials.`,
-    `- Round 1 LiquidJS non-pass trials containing quoted \`{{ ... }}\` attributes: **${liquidQuotedAttrBugs}** of ${scored.filter((s) => s.record.notation === "liquid").length} trials (note: double-quoted attributes around \`{{ ... }}\` are valid and required in HTML/Liquid, so this does not measure a quoting error by itself).`,
+    `- Total API calls: **${totalCalls}** (retries on 429/529/5xx: **${totalRetries}**, total API cost: **$${totalCost.toFixed(4)}**)`,
+    `- Input token ratio (\`usage.input_tokens / o200kPromptTokens\`): min **${(ratios[0] ?? 0).toFixed(3)}**, median **${medianOf(ratios).toFixed(3)}**, max **${(ratios.at(-1) ?? 0).toFixed(3)}**`,
+    `- Input-token guard violations (> 2.0x): **${guardViolations}**`,
+    `- Responses with \`stop_reason === "max_tokens"\`: **${maxTokensCount}**`,
+    `- Responses with template length < 40 characters: **${shortTemplates}**`,
     "",
   );
 
