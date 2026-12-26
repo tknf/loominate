@@ -1,0 +1,20 @@
+id = "loominate"
+name = "Loominate"
+version = "0.1.0"
+schema_version = 1
+authors = ["TKNF"]
+description = "Loominate templates (.loom): highlighting, and diagnostics, completion, hover, formatting, and quick fixes from the loominate language server."
+repository = "https://github.com/tknf/loominate"
+
+# The grammar is in this repository. `rev` is a commit that has the generated parser.
+[grammars.loom]
+repository = "https://github.com/tknf/loominate"
+rev = "eff8e3004ce4e9cb776956f080171b0e0fc848b0"
+path = "editors/tree-sitter-loom"
+
+[language_servers.loominate]
+name = "Loominate"
+languages = ["Loominate"]
+
+[language_servers.loominate.language_ids]
+"Loominate" = "loom"
