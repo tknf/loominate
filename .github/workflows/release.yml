@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      # Required for npm Trusted Publishing and provenance (OIDC). pnpm exchanges
+      # the GitHub OIDC token for a short-lived npm token without stored secrets.
+      # Configure tknf/loominate (release.yml) as a trusted publisher on npmjs.com.
+      id-token: write
+      contents: read
+    steps:
+      # Pin actions to commit SHAs so a moved tag cannot execute unreviewed code
+      # in a publishing job.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version: "22"
+          cache: false
+          run-install: false
+
+      - name: Verify release ref and version
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            expected="v${version}"
+            if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+              echo "Tag $GITHUB_REF_NAME does not match package.json version $expected" >&2
+              exit 1
+            fi
+          elif [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Manual release must run from main (got $GITHUB_REF)" >&2
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: vp install --frozen-lockfile
+
+      - name: Check (format, lint, types)
+        run: vp run check
+
+      - name: Test
+        run: vp run test
+
+      - name: Build
+        run: vp run build
+
+      - name: Check whether version is already published
+        id: published
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          status="$(curl -s -o /dev/null -w "%{http_code}" "https://registry.npmjs.org/@tknf%2Floominate/${version}")"
+          if [ "$status" = "200" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish
+        if: steps.published.outputs.exists == 'false'
+        run: vp pm publish --access public --no-git-checks --provenance
