@@ -37,3 +37,4 @@ Loominate handles only template checking and rendering. Data creation, authoriza
 - Strings returned by platform components are output unescaped. Escape values inside your components.
 - Platform-registered filters and escaping functions are pure and deterministic (no side effects, same output for the same input).
 - Operation count and output length limits are configured to match your platform's load.
+- For table formats (such as CSV), keep `security.formulas` at its default (`false`) so spreadsheet formula characters are prefixed with `'`, while noting that no prefixing rule is safe for every spreadsheet application.
