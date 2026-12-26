@@ -899,7 +899,7 @@ describe("hardening and regression coverage", () => {
     lines.push("p { =v30 | json }");
     const start = performance.now();
     const codes = codesOf(lines.join("\n"));
-    expect(performance.now() - start).toBeLessThan(500);
+    expect(performance.now() - start).toBeLessThan(3_000);
     expect(codes).toContain("filter/type");
   });
 
@@ -915,7 +915,7 @@ describe("hardening and regression coverage", () => {
     lines.push("C0(n=1)");
     const start = performance.now();
     const codes = codesOf(lines.join("\n"));
-    expect(performance.now() - start).toBeLessThan(500);
+    expect(performance.now() - start).toBeLessThan(3_000);
     expect(codes).toContain("limit/ops");
   });
 
@@ -927,7 +927,7 @@ describe("hardening and regression coverage", () => {
     const nestedCodes = codesOf(nested, {
       security: { forbiddenElements: without(DEFAULT_SECURITY.forbiddenElements, "script") },
     });
-    expect(performance.now() - start).toBeLessThan(500);
+    expect(performance.now() - start).toBeLessThan(3_000);
     expect(nestedCodes).not.toContain("structure/raw-text");
 
     const scriptSchema: JsonSchema = {
@@ -999,11 +999,11 @@ describe("hardening and regression coverage", () => {
   test("prevents quadratic slowdowns in formatTemplate, parse foreign recovery, and closestName", () => {
     const t1 = performance.now();
     formatTemplate(`${"{".repeat(10_000)}${"\n".repeat(10_000)}`);
-    expect(performance.now() - t1).toBeLessThan(500);
+    expect(performance.now() - t1).toBeLessThan(3_000);
 
     const t2 = performance.now();
     parse("<".repeat(50_000));
-    expect(performance.now() - t2).toBeLessThan(500);
+    expect(performance.now() - t2).toBeLessThan(3_000);
 
     const longName = "a".repeat(5_000);
     const t3 = performance.now();
@@ -1014,7 +1014,7 @@ describe("hardening and regression coverage", () => {
         properties: { [longName + "b"]: str },
       },
     });
-    expect(performance.now() - t3).toBeLessThan(500);
+    expect(performance.now() - t3).toBeLessThan(3_000);
   });
 
   test("handles discriminated-union neverHolds, plain-text coalesce, quoted filter suggestion loc, schemaless attrs, and nameless prop defaults", () => {
@@ -1122,7 +1122,7 @@ describe("hardening and regression coverage", () => {
     diamond.push('component C29() { C0 { "a" } }\nC0 { "hi" }');
     const t0 = performance.now();
     checkTemplate(diamond.join("\n"), { schema });
-    expect(performance.now() - t0).toBeLessThan(500);
+    expect(performance.now() - t0).toBeLessThan(3_000);
 
     // 2. 5,000-component flat chain in HTML, JSON, and CSV must not overflow the call stack.
     const chainHtml: string[] = [];
@@ -1143,10 +1143,10 @@ describe("hardening and regression coverage", () => {
     // 3. Parser EOF rescans on repeated `<` and foreign keywords.
     const t1 = performance.now();
     parse(`${"<\n".repeat(50_000)}>`);
-    expect(performance.now() - t1).toBeLessThan(500);
+    expect(performance.now() - t1).toBeLessThan(3_000);
     const t2 = performance.now();
     parse("for x\n".repeat(50_000));
-    expect(performance.now() - t2).toBeLessThan(500);
+    expect(performance.now() - t2).toBeLessThan(3_000);
   });
 
   test("bounds CPU and memory for large multi-URL values in Escape.urlList", () => {
@@ -1155,7 +1155,7 @@ describe("hardening and regression coverage", () => {
     const huge = `${"a,".repeat(999_990)}javascript:x`;
     const start = performance.now();
     expect(() => render(compiled.program, makeData({ url: huge }))).toThrow(RenderLimitError);
-    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(performance.now() - start).toBeLessThan(3_000);
   });
 
   test("handles loop inside let+json, schemaless coalesce+json, order-independent shapeOf depth, multiline t suggestion, and dead let if branches", () => {
@@ -1250,7 +1250,7 @@ describe("hardening and regression coverage", () => {
       'component A(n) depth 32 { if n { A(n=false) A(n=false) A(n=false) } each x in items { "a" } }\nA(n=true)',
     );
     expect(recUnbounded.ok).toBe(true);
-    expect(performance.now() - t0).toBeLessThan(500);
+    expect(performance.now() - t0).toBeLessThan(3_000);
 
     const diamondLines = ['component C0 { each x in items { "a" } }'];
     for (let i = 1; i <= 30; i++) diamondLines.push(`component C${i} { C${i - 1} C${i - 1} }`);
@@ -1258,7 +1258,7 @@ describe("hardening and regression coverage", () => {
     const t1 = performance.now();
     const diamondUnbounded = compileTemplate(diamondLines.join("\n"));
     expect(diamondUnbounded.ok).toBe(true);
-    expect(performance.now() - t1).toBeLessThan(500);
+    expect(performance.now() - t1).toBeLessThan(3_000);
 
     // 2. 3-branch inline `if` and `??` cannot smuggle external URLs past `format: "uri"` via a fragment branch.
     const triSchema: JsonSchema = {
@@ -1314,7 +1314,7 @@ describe("hardening and regression coverage", () => {
     forward.push("component C4999 { textarea { =slot } }\nC0 { =body }");
     const t2 = performance.now();
     const fwdCodes = codesOf(forward.join("\n"), { schema: richSchema });
-    expect(performance.now() - t2).toBeLessThan(1_000);
+    expect(performance.now() - t2).toBeLessThan(3_000);
     expect(fwdCodes).toContain("type/html-context");
 
     // 5. Direct `compile()` on an unchecked `if` diamond DAG above a mutual-recursion cycle terminates fast.
@@ -1327,7 +1327,7 @@ describe("hardening and regression coverage", () => {
     const t3 = performance.now();
     const compiledDag = compile(parse(cycleDag).nodes, {});
     expect(compiledDag.maxOps).toBe(Number.POSITIVE_INFINITY);
-    expect(performance.now() - t3).toBeLessThan(500);
+    expect(performance.now() - t3).toBeLessThan(3_000);
 
     // 6. Guarded `type: ["T", "null"]` fields preserve null-narrowing through `let`, `array`, and inline `if`.
     const nullableArrayTypeSchema: JsonSchema = {

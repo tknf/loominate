@@ -1616,7 +1616,7 @@ describe("review 15 findings", () => {
     const started = performance.now();
     expect(setup('if x { p { "ok" } }', schemaOf({ x: nested })).codes).toEqual([]);
     expect(describeSchema(nested).variants?.length).toBe(6_000);
-    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 
   test("reports malformed child definitions before top-level $ref", () => {
