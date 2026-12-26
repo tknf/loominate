@@ -103,7 +103,7 @@ export default grammar({
     // `"key": value` of an object.
     pair: ($) =>
       seq(
-        field("key", $.string),
+        field("key", choice($.string, $.raw_string)),
         ":",
         field("value", choice($.output, $.string, $.raw_string, $.structure)),
       ),
