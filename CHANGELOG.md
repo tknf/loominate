@@ -6,6 +6,10 @@
 
 - Validated `date(format)` format strings (`filter/date-format`) with or without a schema using a tokenizer shared with the renderer: every contiguous ASCII letter run must match `YYYY`, `MM`, `M`, `DD`, `D`, `HH`, `H`, or `mm`, and `%` is rejected. Convertible `strftime` formats attach an unambiguous `fix`, case mistakes attach a `suggestion`, and literal ASCII text is guided outside the filter.
 
+### CLI
+
+- Added `loominate view` to generate a single standalone HTML file showing each template's data definition (omitted when schemaless), structure diagram, diagnostics, and operation bound, sharing its diagram module (`diagram/`) with `playground/`.
+
 ## 0.1.1
 
 ### Tooling and CI

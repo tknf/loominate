@@ -27,6 +27,7 @@ import {
   type ResolvedView,
 } from "./config.ts";
 import { startLanguageServer } from "./lsp.ts";
+import { buildViewHtml } from "./view.ts";
 
 const USAGE = `Usage:
   loominate check [--config <file>] [--fix] [--json]
@@ -36,6 +37,9 @@ const USAGE = `Usage:
   loominate render <file> --data <data.json> [--schema <schema.json>] [--format <name>]
                    [--common <a,b>] [--shared <a.loom,b.loom>] [--messages <messages.json>]
   loominate fmt [--config <file>] [--check] [<file> ...]
+  loominate view [--config <file>] [--out <file>]
+  loominate view <file> ... [--schema <schema.json>] [--format <name>] [--common <a,b>]
+                 [--shared <a.loom,b.loom>] [--messages <messages.json>] [--out <file>]
   loominate lsp [--config <file>]
 
 The first form checks every template listed in ${CONFIG_FILE}. With --json, the output
@@ -50,7 +54,11 @@ If the data fails schema validation, errors are printed to stderr and nothing is
 Platform components produce no output.
 
 fmt formats the given files, or every template and shared file listed in ${CONFIG_FILE}.
-With --check, it makes no changes and exits with 1 if any file is not formatted.`;
+With --check, it makes no changes and exits with 1 if any file is not formatted.
+
+view generates a single standalone HTML file showing each template's data definition (when a
+schema is configured), template structure diagram, diagnostics, and operation bound. Without
+--out, the HTML is written to stdout.`;
 
 type FileResult = {
   readonly file: string;
@@ -360,6 +368,48 @@ const runFormat = async (args: readonly string[]): Promise<number> => {
   return values.check && changed > 0 ? 1 : 0;
 };
 
+const runView = async (args: readonly string[]): Promise<number> => {
+  const { values, positionals } = parseArgs({
+    args: [...args],
+    allowPositionals: true,
+    options: {
+      config: { type: "string" },
+      schema: { type: "string" },
+      format: { type: "string" },
+      common: { type: "string" },
+      shared: { type: "string" },
+      messages: { type: "string" },
+      out: { type: "string" },
+      help: { type: "boolean", short: "h", default: false },
+    },
+  });
+  if (values.help) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+  if (positionals.length === 0 && hasViewFlags(values)) {
+    throw new Error(
+      "--schema, --format, --common, --shared, and --messages require one or more template files",
+    );
+  }
+  if (positionals.length > 0 && values.config !== undefined) {
+    throw new Error("--config cannot be combined with template file arguments");
+  }
+  const views =
+    positionals.length === 0
+      ? await loadConfig(resolve(values.config ?? CONFIG_FILE))
+      : [await viewOf(positionals, values)];
+  const { html, count } = await buildViewHtml(views);
+  if (values.out === undefined) {
+    process.stdout.write(html);
+  } else {
+    const outPath = resolve(values.out);
+    await writeFile(outPath, html);
+    process.stderr.write(`Wrote ${relative(process.cwd(), outPath)} (${count} template(s))\n`);
+  }
+  return 0;
+};
+
 const main = async (): Promise<number> => {
   const [command, ...args] = process.argv.slice(2);
   switch (command) {
@@ -369,6 +419,8 @@ const main = async (): Promise<number> => {
       return runFormat(args);
     case "render":
       return runRender(args);
+    case "view":
+      return runView(args);
     case "lsp": {
       const { values } = parseArgs({
         args,

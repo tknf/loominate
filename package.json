@@ -27,6 +27,7 @@
   },
   "files": [
     "dist",
+    "diagram",
     "docs",
     "editors/README.md",
     "editors/vscode",
