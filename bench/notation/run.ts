@@ -378,8 +378,10 @@ const run = async (): Promise<void> => {
       ? `Final template tokens are measured with both \`o200k_base\` (\`gpt-tokenizer\`) and Anthropic \`count_tokens\` API (\`${anthropicCache.model}\`). Total I/O (Anthropic) uses exact Messages API \`usage.input_tokens + usage.output_tokens\` across all rounds.`
       : "Total I/O (Anthropic) uses exact Messages API `usage.input_tokens + usage.output_tokens` across all rounds.",
     "",
-    "| Model | Notation | Trials | Calls | Final templates (`o200k`) | Final templates (Anthropic) | Total I/O (`o200k`) | Total I/O (Anthropic API `usage`) | Cost (USD) |",
-    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    "Anthropic `usage.output_tokens` includes thinking tokens. The `o200k` counts cover only the response text, so the two columns measure different things.",
+    "",
+    "| Model | Notation | Trials | Calls | Final templates (`o200k`) | Final templates (Anthropic) | Output text (`o200k`) | API `usage.output_tokens` | Total I/O (`o200k`) | Total I/O (Anthropic API `usage`) | Cost (USD) |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
   );
 
   const countTemplateAnthropic = (text: string): number =>
@@ -393,6 +395,8 @@ const run = async (): Promise<void> => {
     let totalCalls = 0;
     let finalTplO200k = 0;
     let finalTplAnthropic = 0;
+    let totalOutO200k = 0;
+    let totalOutAnthropic = 0;
     let totalIoO200k = 0;
     let totalIoAnthropic = 0;
     let costUsd = 0;
@@ -407,13 +411,15 @@ const run = async (): Promise<void> => {
             : last.usage.outputTokens;
       }
       for (const r of s.record.rounds) {
+        totalOutO200k += r.o200kOutputTokens;
+        totalOutAnthropic += r.usage.outputTokens;
         totalIoO200k += r.o200kPromptTokens + r.o200kOutputTokens;
         totalIoAnthropic += r.usage.inputTokens + r.usage.outputTokens;
         costUsd += r.usage.costUsd;
       }
     }
     md.push(
-      `| ${labelModel} | ${notation} | ${subset.length} | ${totalCalls} | ${finalTplO200k.toLocaleString("en")} | ${finalTplAnthropic.toLocaleString("en")} | ${totalIoO200k.toLocaleString("en")} | ${totalIoAnthropic.toLocaleString("en")} | $${costUsd.toFixed(4)} |`,
+      `| ${labelModel} | ${notation} | ${subset.length} | ${totalCalls} | ${finalTplO200k.toLocaleString("en")} | ${finalTplAnthropic.toLocaleString("en")} | ${totalOutO200k.toLocaleString("en")} | ${totalOutAnthropic.toLocaleString("en")} | ${totalIoO200k.toLocaleString("en")} | ${totalIoAnthropic.toLocaleString("en")} | $${costUsd.toFixed(4)} |`,
     );
   };
 

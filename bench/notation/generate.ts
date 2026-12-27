@@ -1,7 +1,7 @@
 /**
  * Generates AI-authored templates for the notation comparison protocol (v2, Amendment 1) by
  * calling the Anthropic Messages API (`POST https://api.anthropic.com/v1/messages`) directly
- * via `fetch` with no tools, no prompt caching, no extended thinking, and default temperature.
+ * via `fetch` with no tools, no prompt caching, and no `temperature` override. `thinking` and `effort` are not set, so the API defaults apply (adaptive thinking, `effort: medium`).
  *
  * Usage:
  *   ANTHROPIC_API_KEY=... node bench/notation/generate.ts --pilot
