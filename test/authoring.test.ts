@@ -335,9 +335,41 @@ describe("hints for syntax of other languages", () => {
     ["<!-- note -->", "// ..."],
     ["/* note */", "// ..."],
     ["p { $title }", "without `$`"],
+    [
+      'h1 "Hello"',
+      'Content after an element must be inside braces. Write `h1 { "Hello" }` instead of `h1 "Hello"`.',
+    ],
+    [
+      "p.customer =title",
+      'Content after an element must be inside braces. Write `p { "Hello" }` instead of `p "Hello"`.',
+    ],
+    [
+      'li.empty(id="a") "None"',
+      'Content after an element must be inside braces. Write `li { "Hello" }` instead of `li "Hello"`.',
+    ],
+    [
+      'p """Raw"""',
+      'Content after an element must be inside braces. Write `p { "Hello" }` instead of `p "Hello"`.',
+    ],
   ])("%s", (source, hint) => {
     expect(codesOf(source)[0]).toBe("syntax/foreign");
     expect(messageOf(source)).toContain(hint);
+  });
+
+  test("does not report inline content for empty lines, void elements, next-line content, or empty braces", () => {
+    expect(codesOf("div.spacer")).toEqual([]);
+    expect(codesOf('img(src=url alt="a") "caption"')).toEqual([]);
+    expect(codesOf('h1\n"Hello"')).toEqual([]);
+    expect(codesOf("p.customer\n=title")).toEqual([]);
+    expect(codesOf("h2 {} =title")).toEqual([]);
+  });
+
+  test("inline element content followed by a brace on the same line has no fix", () => {
+    for (const source of ['div { h1 "Hello" }', 'p "hi" span { "there" }', "div { p.x =title }"]) {
+      const [diagnostic] = checkTemplate(source, { schema }).diagnostics;
+      expect(diagnostic?.code).toBe("syntax/foreign");
+      expect(diagnostic !== undefined && "fix" in diagnostic).toBe(false);
+    }
   });
 
   test("a statement of another language reports once and keeps its braces matched", () => {

@@ -20,7 +20,7 @@ import {
 } from "./expr.ts";
 import { parseElementHead } from "./parse-inline.ts";
 import { FOREIGN_REPLACEMENTS, FOREIGN_WORDS } from "./hints.ts";
-import { isComponentTag } from "./html.ts";
+import { isComponentTag, VOID_ELEMENTS } from "./html.ts";
 import { PARSE_LIMITS } from "./limits.ts";
 import { ownValue } from "./own.ts";
 import { createLocator, isIdentPart, isIdentStart, lineEnd } from "./source.ts";
@@ -209,6 +209,48 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
       ...(replacement === undefined
         ? {}
         : { fix: { start: pos, end: pos + match[0].length, text: replacement } }),
+    };
+  };
+
+  /**
+   * Computes a fix wrapping inline content after an element head in `{ ... }` up to the end of
+   * the line. Returns `undefined` when `{` or `}` appears after content on the same line, or when
+   * an inline string or expression extends past the line end.
+   */
+  const inlineContentFix = (headEnd: number, contentStart: number): Fix | undefined => {
+    const lineStop = lineEnd(source, contentStart);
+    let q = contentStart;
+    let lastEnd = contentStart;
+    while (q < lineStop) {
+      const ch = source[q];
+      if (ch === " " || ch === "\t" || ch === "\r") {
+        q++;
+        continue;
+      }
+      if (source.startsWith("//", q)) break;
+      if (ch === "{" || ch === "}") return undefined;
+      if (ch === '"') {
+        const str = parseString(source, q, true, locate);
+        if (!str.ok || str.end > lineStop) return undefined;
+        q = str.end;
+        lastEnd = q;
+        continue;
+      }
+      if (ch === "=") {
+        const expr = parseExpr(source, q + 1, locate);
+        if (!expr.ok || expr.end > lineStop) return undefined;
+        q = expr.end;
+        lastEnd = q;
+        continue;
+      }
+      q++;
+      lastEnd = q;
+    }
+    if (lastEnd <= contentStart) return undefined;
+    return {
+      start: headEnd,
+      end: lastEnd,
+      text: ` { ${source.slice(contentStart, lastEnd)} }`,
     };
   };
 
@@ -597,6 +639,18 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
         if (source[p] === "{") {
           pos = p;
           children = parseBraced(`<${head.tag}>`, depth);
+        } else if (
+          form() === "tree" &&
+          !isComponentTag(head.tag) &&
+          !VOID_ELEMENTS.has(head.tag.toLowerCase()) &&
+          (source[p] === '"' || source[p] === "=")
+        ) {
+          report(
+            "syntax/foreign",
+            `Content after an element must be inside braces. Write \`${head.tag} { "Hello" }\` instead of \`${head.tag} "Hello"\`.`,
+            p,
+            inlineContentFix(pos, p),
+          );
         }
         nodes.push({ kind: "element", tag: head.tag, attrs: head.attrs, children, loc });
       }
