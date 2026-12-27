@@ -1,0 +1,33 @@
+{
+  "anthropicApiUsed": true,
+  "anthropicModel": "claude-sonnet-5-6",
+  "systemPrompts": {
+    "loominateO200k": 682,
+    "liquidO200k": 736,
+    "loominateAnthropic": 1067,
+    "liquidAnthropic": 1193
+  },
+  "templates": [
+    {
+      "name": "list",
+      "loominateO200k": 113,
+      "liquidO200k": 164,
+      "loominateAnthropic": 174,
+      "liquidAnthropic": 275
+    },
+    {
+      "name": "detail",
+      "loominateO200k": 343,
+      "liquidO200k": 470,
+      "loominateAnthropic": 525,
+      "liquidAnthropic": 772
+    },
+    {
+      "name": "top",
+      "loominateO200k": 243,
+      "liquidO200k": 337,
+      "loominateAnthropic": 373,
+      "liquidAnthropic": 536
+    }
+  ]
+}

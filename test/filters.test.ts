@@ -329,6 +329,34 @@ describe("date format validation", () => {
     expect(diagnostics.every((d) => d.fix === undefined && d.suggestion === undefined)).toBe(true);
   });
 
+  test("guides authors to separate combined date tokens and split literal T into two filters", () => {
+    const iso = checkTemplate('p { =day | date("YYYY-MM-DDTHH:mm") }', {
+      schema: dateSchema,
+    }).diagnostics;
+    expect(iso.map((d) => d.code)).toEqual(["filter/date-format"]);
+    expect(iso[0]?.message).toContain("DDTHH");
+    expect(iso[0]?.message).toContain("separate tokens with non-letter characters");
+    expect(iso[0]?.message).toContain('"{d | date("YYYY-MM-DD")}T{d | date("HH:mm")}"');
+    expect(iso[0]?.message).not.toContain("Due:");
+    expect(iso[0]?.fix).toBeUndefined();
+    expect(iso[0]?.suggestion).toBeUndefined();
+
+    const packed = checkTemplate('p { =day | date("YYYYMMDD") }', {
+      schema: dateSchema,
+    }).diagnostics;
+    expect(packed.map((d) => d.code)).toEqual(["filter/date-format"]);
+    expect(packed[0]?.message).toContain("YYYYMMDD");
+    expect(packed[0]?.message).toContain("separate tokens with non-letter characters");
+    expect(packed[0]?.message).not.toContain("Due:");
+
+    const mmdd = checkTemplate('p { =day | date("MMDD") }', {
+      schema: dateSchema,
+    }).diagnostics;
+    expect(mmdd.map((d) => d.code)).toEqual(["filter/date-format"]);
+    expect(mmdd[0]?.message).toContain("MMDD");
+    expect(mmdd[0]?.message).not.toContain("Due:");
+  });
+
   test("validates date formats without a schema", () => {
     for (const format of ["%Y-%m-%d", "Due: YYYY/MM/DD", "yyyy-MM-dd", "MMMM Do"]) {
       const diagnostics = checkTemplate(`p { =day | date("${format}") }`).diagnostics;

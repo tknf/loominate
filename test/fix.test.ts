@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { applyFixes, fixTemplate, parse } from "../src/index.ts";
+import { applyFixes, compileTemplate, fixTemplate, parse, render } from "../src/index.ts";
 
 /** The source after one pass of the fixes of the parser's diagnostics. */
 const fixedOnce = (source: string): string => applyFixes(source, parse(source).diagnostics);
@@ -29,8 +29,40 @@ describe("fixes of diagnostics", () => {
     ["$title", "title"],
     ['p { "a {x && y}" }', 'p { "a {x and y}" }'],
     ['p(title="a {!x}") { }', 'p(title="a {not x}") { }'],
+    ['h1 "Hello"', 'h1 { "Hello" }'],
+    ["p.customer =order.x", "p.customer { =order.x }"],
+    ['li.empty(x=1) "None"', 'li.empty(x=1) { "None" }'],
+    ['h1 "Order #{order.id}"', 'h1 { "Order #{order.id}" }'],
+    ['p """raw { ok }"""', 'p { """raw { ok }""" }'],
+    ['p "Hello" // note', 'p { "Hello" } // note'],
   ])("%s becomes %s", (source, expected) => {
     expect(fixedOnce(source)).toBe(expected);
+  });
+
+  test("fixing inline element content compiles and renders the expected HTML", () => {
+    const source = ['h1 "Hello"', "p.customer =order.x", 'ul { li.empty(data-x="1") "None" }'].join(
+      "\n",
+    );
+    const fixed = fixTemplate(source);
+    expect(fixed).toBe(
+      ['h1 { "Hello" }', "p.customer { =order.x }", 'ul { li.empty(data-x="1") "None" }'].join(
+        "\n",
+      ),
+    );
+    const single = [
+      'h1 "Hello"',
+      "p.customer =order.x",
+      "ul {",
+      '  li.empty(data-x="1") "None"',
+      "}",
+    ].join("\n");
+    const fixedSingle = fixTemplate(single);
+    const compiled = compileTemplate(fixedSingle);
+    expect(compiled.ok).toBe(true);
+    if (!compiled.ok) return;
+    expect(render(compiled.program, { order: { x: "Alice" } })).toBe(
+      '<h1>Hello</h1><p class="customer">Alice</p><ul><li class="empty" data-x="1">None</li></ul>',
+    );
   });
 
   test.each([
@@ -42,6 +74,8 @@ describe("fixes of diagnostics", () => {
     ["unless a { }"],
     ["for item in list { }"],
     ["p { =missing +  1 }"],
+    ['div { h1 "Hello" }'],
+    ['p "hi" span { "there" }'],
   ])("%s has no certain correction", (source) => {
     expect(parse(source).diagnostics.length).toBeGreaterThan(0);
     expect(fixedOnce(source)).toBe(source);

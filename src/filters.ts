@@ -281,6 +281,44 @@ export const tokenizeDateFormat = (format: string): DateFormatPart[] => {
   return parts;
 };
 
+const DATE_TOKEN_UNITS: readonly (readonly [DateToken, string])[] = [
+  ["YYYY", "year"],
+  ["MM", "month"],
+  ["DD", "day"],
+  ["HH", "hour"],
+  ["mm", "minute"],
+  ["M", "month"],
+  ["D", "day"],
+  ["H", "hour"],
+];
+
+/**
+ * Returns true when an invalid ASCII letter run is a concatenation of at least two distinct
+ * known date units, optionally separated by `T` (such as `DDTHH`, `MMDD`, or `YYYYMMDD`).
+ */
+const isCombinedDateTokens = (run: string): boolean => {
+  const units = new Set<string>();
+  let i = 0;
+  while (i < run.length) {
+    let matched = false;
+    for (const [token, unit] of DATE_TOKEN_UNITS) {
+      if (run.startsWith(token, i)) {
+        units.add(unit);
+        i += token.length;
+        matched = true;
+        break;
+      }
+    }
+    if (matched) continue;
+    if (run[i] === "T") {
+      i++;
+      continue;
+    }
+    return false;
+  }
+  return units.size >= 2;
+};
+
 const closestDateToken = (run: string): DateToken | undefined => {
   switch (run.toLowerCase()) {
     case "yyyy":
@@ -394,6 +432,10 @@ export const checkDateFormat = (format: string): DateFormatIssue[] => {
       issues.push({
         message: `unknown \`date\` format token \`${part.value}\`; did you mean \`${closest}\`? Supported tokens are ${DATE_TOKEN_LIST}`,
         suggestion: { start: part.start, length: part.end - part.start, text: closest },
+      });
+    } else if (isCombinedDateTokens(part.value)) {
+      issues.push({
+        message: `\`${part.value}\` combines multiple \`date\` tokens; separate tokens with non-letter characters (supported tokens: ${DATE_TOKEN_LIST}). To output a literal \`T\`, split into two filters, such as \`"{d | date("YYYY-MM-DD")}T{d | date("HH:mm")}"\``,
       });
     } else {
       issues.push({
