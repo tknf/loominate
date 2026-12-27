@@ -13,7 +13,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { liquidPartials, liquidTemplates } from "../liquid.ts";
 import { systemPromptFor, systemPromptTokenCounts } from "./prompts.ts";
-import { evaluateTemplate } from "./score.ts";
+import { evaluateRecordedRound, evaluateTemplate } from "./score.ts";
 import { formatCI, formatPValue, mcnemarExact, wilsonCI } from "./stats.ts";
 import { NOTATION_TASKS } from "./tasks/index.ts";
 import type { Notation, ScoreCategory, ScoreResult, TrialRecord } from "./types.ts";
@@ -71,7 +71,7 @@ const isBenchTokenFile = (v: unknown): v is BenchTokenFile =>
 const loadTrials = (): TrialRecord[] => {
   if (!existsSync(RESULTS_DIR)) return [];
   const files = readdirSync(RESULTS_DIR)
-    .filter((f) => f.endsWith(".jsonl"))
+    .filter((f) => f.endsWith(".jsonl") && !f.startsWith("posthoc-"))
     .toSorted();
   const records: TrialRecord[] = [];
   for (const file of files) {
@@ -82,6 +82,20 @@ const loadTrials = (): TrialRecord[] => {
       if (!isTrialRecord(parsed)) throw new Error(`Invalid TrialRecord in ${file}`);
       records.push(parsed);
     }
+  }
+  return records;
+};
+
+const loadPosthocTrials = (filename: string): TrialRecord[] => {
+  const url = new URL(filename, RESULTS_DIR);
+  if (!existsSync(url)) return [];
+  const content = readFileSync(url, "utf8");
+  const records: TrialRecord[] = [];
+  for (const line of content.split("\n")) {
+    if (line.trim() === "") continue;
+    const parsed: unknown = JSON.parse(line);
+    if (!isTrialRecord(parsed)) throw new Error(`Invalid TrialRecord in ${filename}`);
+    records.push(parsed);
   }
   return records;
 };
@@ -268,11 +282,11 @@ const run = async (): Promise<void> => {
     if (first === undefined || last === undefined) {
       throw new Error(`Empty rounds in ${record.taskId} ${record.notation} t${record.trial}`);
     }
-    const round1 = await evaluateTemplate(task, record.notation, first.template);
+    const round1 = await evaluateRecordedRound(task, record.notation, first);
     const final =
       record.rounds.length === 1
         ? round1
-        : await evaluateTemplate(task, record.notation, last.template);
+        : await evaluateRecordedRound(task, record.notation, last);
     scored.push({ record, round1, final });
   }
 
@@ -515,6 +529,122 @@ const run = async (): Promise<void> => {
     `- Responses with template length < 40 characters: **${shortTemplates}**`,
     "",
   );
+
+  // Post-hoc analysis: inline element content (does not modify Sections 2-7 above)
+  const posthocRecords = loadPosthocTrials("posthoc-inline-content.jsonl");
+  if (posthocRecords.length > 0) {
+    md.push(
+      "## 8. Post-hoc analysis: inline element content",
+      "",
+      "**Note: This section is a post-hoc analysis conducted after inspecting the production run above.** The locked Protocol v2 production results in Sections 2–7 remain unaltered, and the production JSONL files (`haiku.jsonl`, `sonnet.jsonl`, `opus.jsonl`) were not modified.",
+      "",
+      'After adding the `syntax/foreign` rule for inline content (`"..."`, `"""..."""`, or `=expr`) written on the same line after a non-void HTML element without braces, re-checking all 309 Loominate rounds in the production JSONL files flags **only** the 4 `claude-haiku-5-5` Round 1 templates that previously reached output as `wrong-output` (`04-nested-catalog` trial 2, `06-number-formatting` trial 3, `14-order-receipt` trial 1, and `14-order-receipt` trial 4). Under the updated checker, all 4 Round 1 templates are classified as `static`. Reusing their original Round 1 responses and running up to 3 repair rounds with identical Messages API settings (`bench/notation/results/posthoc-inline-content.jsonl`) yields:',
+      "",
+      "| Task | Model | Trial | Round 1 (updated checker) | Passed round | Final category | Repair calls | Cost (USD) |",
+      "| --- | --- | ---: | --- | --- | --- | ---: | ---: |",
+    );
+
+    const posthocMap = new Map<string, ScoreResult>();
+    let posthocCalls = 0;
+    let posthocCost = 0;
+    let posthocRetries = 0;
+    let posthocMaxTokens = 0;
+    let posthocGuardViolations = 0;
+
+    for (const rec of posthocRecords) {
+      const task = taskMap.get(rec.taskId);
+      if (task === undefined) throw new Error(`Unknown posthoc taskId: ${rec.taskId}`);
+      const r1 = rec.rounds[0];
+      const last = rec.rounds.at(-1);
+      if (r1 === undefined || last === undefined) continue;
+      const r1Score = await evaluateTemplate(task, rec.notation, r1.template);
+      const finalScore = await evaluateTemplate(task, rec.notation, last.template);
+      posthocMap.set(`${rec.taskId}::${rec.model}::${rec.trial}`, finalScore);
+
+      const repairRounds = rec.rounds.slice(1);
+      const calls = repairRounds.length;
+      const cost = repairRounds.reduce((sum, r) => sum + r.usage.costUsd, 0);
+      posthocCalls += calls;
+      posthocCost += cost;
+      for (const r of repairRounds) {
+        posthocRetries += r.retries ?? 0;
+        if (r.stopReason === "max_tokens") posthocMaxTokens++;
+        if (r.o200kPromptTokens > 0 && r.usage.inputTokens / r.o200kPromptTokens > 2) {
+          posthocGuardViolations++;
+        }
+      }
+      const passedRound = finalScore.category === "pass" ? `Round ${last.round}` : "—";
+      md.push(
+        `| ${rec.taskId} | ${rec.model} | ${rec.trial} | ${r1Score.category} | ${passedRound} | ${finalScore.category} | ${calls} | $${cost.toFixed(5)} |`,
+      );
+    }
+
+    // Reference final pass rate substituting the 4 post-hoc final outcomes
+    const adjustedScored: ScoredTrial[] = scored.map((s) => {
+      if (s.record.notation !== "loominate") return s;
+      const override = posthocMap.get(`${s.record.taskId}::${s.record.model}::${s.record.trial}`);
+      return override === undefined ? s : { ...s, final: override };
+    });
+
+    const pairMap = new Map<string, { loom?: ScoredTrial; liquid?: ScoredTrial }>();
+    for (const s of adjustedScored) {
+      const key = `${s.record.taskId}::${s.record.model}::${s.record.trial}`;
+      const entry = pairMap.get(key) ?? {};
+      if (s.record.notation === "loominate") entry.loom = s;
+      else entry.liquid = s;
+      pairMap.set(key, entry);
+    }
+    const allPairs = [...pairMap.values()].filter(
+      (e): e is { loom: ScoredTrial; liquid: ScoredTrial } =>
+        e.loom !== undefined && e.liquid !== undefined,
+    );
+
+    const refScopes = [
+      {
+        label: "claude-haiku-5-5",
+        pairs: allPairs.filter((p) => p.loom.record.model === "claude-haiku-5-5"),
+      },
+      {
+        label: "**All models**",
+        pairs: allPairs,
+      },
+    ];
+
+    md.push(
+      "",
+      "### Post-hoc Reference Final Pass Rate (Substituting the 4 Repaired Trials)",
+      "",
+      "| Scope | Pairs (n) | Loominate final pass (95% CI) | LiquidJS final pass (95% CI) | Δ (Loom − Liquid) | McNemar exact p | Interpretation |",
+      "| --- | ---: | --- | --- | ---: | ---: | --- |",
+    );
+
+    for (const scope of refScopes) {
+      const n = scope.pairs.length;
+      const loomPass = scope.pairs.filter((p) => p.loom.final.category === "pass").length;
+      const liqPass = scope.pairs.filter((p) => p.liquid.final.category === "pass").length;
+      const res = mcnemarExact(
+        scope.pairs.map((p) => ({
+          loom: p.loom.final.category === "pass",
+          liquid: p.liquid.final.category === "pass",
+        })),
+      );
+      const diffPct = `${res.diff >= 0 ? "+" : ""}${(res.diff * 100).toFixed(1)} pp`;
+      const interp = res.significant
+        ? res.diff > 0
+          ? "Loominate higher (p < 0.05)"
+          : "LiquidJS higher (p < 0.05)"
+        : "No statistically significant difference";
+      md.push(
+        `| ${scope.label} | ${n} | ${formatCI(wilsonCI(loomPass, n))} | ${formatCI(wilsonCI(liqPass, n))} | ${diffPct} | ${formatPValue(res.pValue)} | ${interp} |`,
+      );
+    }
+
+    md.push(
+      "",
+      `- Post-hoc repair API calls: **${posthocCalls}** (retries: **${posthocRetries}**, \`max_tokens\` stops: **${posthocMaxTokens}**, input-token guard violations: **${posthocGuardViolations}**, total API cost: **$${posthocCost.toFixed(5)}**)`,
+      "",
+    );
+  }
 
   writeFileSync(RESULTS_MD_URL, `${md.join("\n")}\n`);
   console.log(md.join("\n"));

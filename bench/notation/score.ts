@@ -1,8 +1,10 @@
 import { Liquid } from "liquidjs";
 import * as parse5 from "parse5";
 import type { DefaultTreeAdapterTypes } from "parse5";
-import { checkTemplate, compileTemplate, render } from "../../src/index.ts";
-import type { Notation, NotationTask, ScoreResult, TaskCase } from "./types.ts";
+import { checkTemplate, compile, compileTemplate, parse, render } from "../../src/index.ts";
+import { baseOf, resolveFormat } from "../../src/formats.ts";
+import { linkShared } from "../../src/shared.ts";
+import type { Notation, NotationTask, RoundRecord, ScoreResult, TaskCase } from "./types.ts";
 
 const SAFE_URL_SENTINEL = "__SAFE_URL__";
 
@@ -788,5 +790,57 @@ export const evaluateTemplate = async (
     }
   }
 
+  return scoreOutputs(task, outputs);
+};
+
+/**
+ * Scores a round from an immutable production JSONL log under the registration outcome recorded
+ * when that run was executed. When a round passed registration at generation time (`feedback ===
+ * null`) but is rejected by a later checker rule added after the run (e.g. inline element content
+ * without braces), this replays the parsed AST through `compile` + `render` so production baseline
+ * tables remain reproducible without altering the historical JSONL.
+ */
+export const evaluateRecordedRound = async (
+  task: NotationTask,
+  notation: Notation,
+  round: RoundRecord,
+): Promise<ScoreResult> => {
+  if (round.feedback !== null) {
+    const stage = round.feedback.startsWith("[sample-render]") ? "sample-render" : "static";
+    return {
+      category: stage,
+      reason: round.feedback.replace(/^\[(static|sample-render)\]\s*/, "").slice(0, 300),
+      ambiguous: false,
+    };
+  }
+  const current = await evaluateTemplate(task, notation, round.template);
+  if (notation !== "loominate" || current.category !== "static") return current;
+
+  const format = resolveFormat(task.format, undefined);
+  if (format === undefined) return current;
+  const base = baseOf(format);
+  const parsed = parse(round.template, base);
+  const linked = linkShared(parsed.nodes, task.loominateShared, base);
+  const options = {
+    schema: task.schema,
+    format: task.format,
+    ...(task.loominateShared === undefined ? {} : { shared: task.loominateShared }),
+    ...task.checkOptions,
+  };
+  const program = compile(linked.nodes, options);
+  const outputs: { readonly testCase: TaskCase; readonly actual: string }[] = [];
+  for (const testCase of task.cases) {
+    try {
+      const actual = render(program, testCase.data, { context: { timeZoneOffset: 0 } });
+      outputs.push({ testCase, actual });
+    } catch (error) {
+      return {
+        category: "wrong-output",
+        reason: `${testCase.name}: runtime error (${error instanceof Error ? error.message : String(error)})`,
+        ambiguous: false,
+        failedCase: testCase.name,
+      };
+    }
+  }
   return scoreOutputs(task, outputs);
 };

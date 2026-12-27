@@ -79,16 +79,18 @@ System prompt token counts: Loominate **682** (`o200k_base`) / **1067** (Anthrop
 
 Final template tokens are measured with both `o200k_base` (`gpt-tokenizer`) and Anthropic `count_tokens` API (`claude-sonnet-5-6`). Total I/O (Anthropic) uses exact Messages API `usage.input_tokens + usage.output_tokens` across all rounds.
 
-| Model             | Notation  | Trials | Calls | Final templates (`o200k`) | Final templates (Anthropic) | Total I/O (`o200k`) | Total I/O (Anthropic API `usage`) | Cost (USD) |
-| ----------------- | --------- | -----: | ----: | ------------------------: | --------------------------: | ------------------: | --------------------------------: | ---------: |
-| claude-haiku-5-5  | loominate |    100 |   108 |                     9,916 |                      15,484 |             150,541 |                           270,895 |    $0.0511 |
-| claude-haiku-5-5  | liquid    |    100 |   100 |                    22,135 |                      35,121 |             149,855 |                           305,294 |    $0.0736 |
-| claude-opus-5-6   | loominate |    100 |   100 |                     9,609 |                      15,030 |             132,229 |                           200,420 |    $1.0433 |
-| claude-opus-5-6   | liquid    |    100 |   100 |                    23,513 |                      36,857 |             151,233 |                           241,315 |    $1.6644 |
-| claude-sonnet-5-6 | loominate |    100 |   101 |                     9,887 |                      15,450 |             134,421 |                           206,840 |    $0.5640 |
-| claude-sonnet-5-6 | liquid    |    100 |   100 |                    23,262 |                      35,789 |             150,982 |                           244,508 |    $0.8641 |
-| **All models**    | loominate |    300 |   309 |                    29,412 |                      45,964 |             417,191 |                           678,155 |    $1.6584 |
-| **All models**    | liquid    |    300 |   300 |                    68,910 |                     107,767 |             452,070 |                           791,117 |    $2.6021 |
+Anthropic `usage.output_tokens` includes thinking tokens. The `o200k` counts cover only the response text, so the two columns measure different things.
+
+| Model             | Notation  | Trials | Calls | Final templates (`o200k`) | Final templates (Anthropic) | Output text (`o200k`) | API `usage.output_tokens` | Total I/O (`o200k`) | Total I/O (Anthropic API `usage`) | Cost (USD) |
+| ----------------- | --------- | -----: | ----: | ------------------------: | --------------------------: | --------------------: | ------------------------: | ------------------: | --------------------------------: | ---------: |
+| claude-haiku-5-5  | loominate |    100 |   108 |                     9,916 |                      15,484 |                10,684 |                    60,056 |             150,541 |                           270,895 |    $0.0511 |
+| claude-haiku-5-5  | liquid    |    100 |   100 |                    22,135 |                      35,121 |                22,135 |                   107,674 |             149,855 |                           305,294 |    $0.0736 |
+| claude-opus-5-6   | loominate |    100 |   100 |                     9,609 |                      15,030 |                 9,609 |                    15,100 |             132,229 |                           200,420 |    $1.0433 |
+| claude-opus-5-6   | liquid    |    100 |   100 |                    23,513 |                      36,857 |                23,513 |                    43,695 |             151,233 |                           241,315 |    $1.6644 |
+| claude-sonnet-5-6 | loominate |    100 |   101 |                     9,887 |                      15,450 |                 9,975 |                    18,785 |             134,421 |                           206,840 |    $0.5640 |
+| claude-sonnet-5-6 | liquid    |    100 |   100 |                    23,262 |                      35,789 |                23,262 |                    46,888 |             150,982 |                           244,508 |    $0.8641 |
+| **All models**    | loominate |    300 |   309 |                    29,412 |                      45,964 |                30,268 |                    93,941 |             417,191 |                           678,155 |    $1.6584 |
+| **All models**    | liquid    |    300 |   300 |                    68,910 |                     107,767 |                68,910 |                   198,257 |             452,070 |                           791,117 |    $2.6021 |
 
 ## 5. Per-Task Final Summary (Pooled Across Models)
 
@@ -130,3 +132,25 @@ Final template tokens are measured with both `o200k_base` (`gpt-tokenizer`) and 
 - Input-token guard violations (> 2.0x): **0**
 - Responses with `stop_reason === "max_tokens"`: **0**
 - Responses with template length < 40 characters: **0**
+
+## 8. Post-hoc analysis: inline element content
+
+**Note: This section is a post-hoc analysis conducted after inspecting the production run above.** The locked Protocol v2 production results in Sections 2–7 remain unaltered, and the production JSONL files (`haiku.jsonl`, `sonnet.jsonl`, `opus.jsonl`) were not modified.
+
+After adding the `syntax/foreign` rule for inline content (`"..."`, `"""..."""`, or `=expr`) written on the same line after a non-void HTML element without braces, re-checking all 309 Loominate rounds in the production JSONL files flags **only** the 4 `claude-haiku-5-5` Round 1 templates that previously reached output as `wrong-output` (`04-nested-catalog` trial 2, `06-number-formatting` trial 3, `14-order-receipt` trial 1, and `14-order-receipt` trial 4). Under the updated checker, all 4 Round 1 templates are classified as `static`. Reusing their original Round 1 responses and running up to 3 repair rounds with identical Messages API settings (`bench/notation/results/posthoc-inline-content.jsonl`) yields:
+
+| Task                 | Model            | Trial | Round 1 (updated checker) | Passed round | Final category | Repair calls | Cost (USD) |
+| -------------------- | ---------------- | ----: | ------------------------- | ------------ | -------------- | -----------: | ---------: |
+| 04-nested-catalog    | claude-haiku-5-5 |     2 | static                    | Round 2      | pass           |            1 |   $0.00035 |
+| 06-number-formatting | claude-haiku-5-5 |     3 | static                    | Round 2      | pass           |            1 |   $0.00037 |
+| 14-order-receipt     | claude-haiku-5-5 |     1 | static                    | Round 2      | pass           |            1 |   $0.00052 |
+| 14-order-receipt     | claude-haiku-5-5 |     4 | static                    | Round 2      | pass           |            1 |   $0.00055 |
+
+### Post-hoc Reference Final Pass Rate (Substituting the 4 Repaired Trials)
+
+| Scope            | Pairs (n) | Loominate final pass (95% CI)         | LiquidJS final pass (95% CI)        | Δ (Loom − Liquid) | McNemar exact p | Interpretation                          |
+| ---------------- | --------: | ------------------------------------- | ----------------------------------- | ----------------: | --------------: | --------------------------------------- |
+| claude-haiku-5-5 |       100 | 100/100 (100.0%, 95% CI 96.3%–100.0%) | 99/100 (99.0%, 95% CI 94.6%–99.8%)  |           +1.0 pp |          1.0000 | No statistically significant difference |
+| **All models**   |       300 | 300/300 (100.0%, 95% CI 98.7%–100.0%) | 299/300 (99.7%, 95% CI 98.1%–99.9%) |           +0.3 pp |          1.0000 | No statistically significant difference |
+
+- Post-hoc repair API calls: **4** (retries: **0**, `max_tokens` stops: **0**, input-token guard violations: **0**, total API cost: **$0.00179**)

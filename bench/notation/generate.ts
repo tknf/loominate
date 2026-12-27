@@ -7,6 +7,7 @@
  *   ANTHROPIC_API_KEY=... node bench/notation/generate.ts --pilot
  *   ANTHROPIC_API_KEY=... node bench/notation/generate.ts [--models claude-haiku-5-5,claude-sonnet-5-6,claude-opus-5-6] [--trials 5] [--concurrency 4]
  *   ANTHROPIC_API_KEY=... node bench/notation/generate.ts --count-results
+ *   ANTHROPIC_API_KEY=... node bench/notation/generate.ts --posthoc-inline
  */
 import { createHash } from "node:crypto";
 import {
@@ -25,7 +26,7 @@ import {
   systemPromptFor,
   systemPromptTokenCounts,
 } from "./prompts.ts";
-import { checkPreRegistration } from "./score.ts";
+import { checkPreRegistration, evaluateTemplate } from "./score.ts";
 import { NOTATION_TASKS } from "./tasks/index.ts";
 import type { Notation, NotationTask, RoundRecord, TokenUsage, TrialRecord } from "./types.ts";
 
@@ -42,6 +43,13 @@ const BENCH_DIR = new URL("../templates/", import.meta.url);
 
 const DEFAULT_MODELS = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"] as const;
 const PILOT_TASK_IDS = ["01-works-list", "11-shared-component-reuse"] as const;
+const POSTHOC_INLINE_TARGETS = [
+  { taskId: "04-nested-catalog", trial: 2 },
+  { taskId: "06-number-formatting", trial: 3 },
+  { taskId: "14-order-receipt", trial: 1 },
+  { taskId: "14-order-receipt", trial: 4 },
+] as const;
+const POSTHOC_MAX_CALLS = 16;
 
 /** Official Anthropic list prices per 1M tokens (USD). */
 const PRICING_PER_M: Readonly<Record<string, { readonly input: number; readonly output: number }>> =
@@ -555,6 +563,143 @@ const runPilot = async (models: readonly string[], concurrency: number): Promise
   }
 };
 
+const runPosthocInline = async (): Promise<void> => {
+  const haikuUrl = new URL("haiku.jsonl", RESULTS_DIR);
+  const outUrl = new URL("posthoc-inline-content.jsonl", RESULTS_DIR);
+  const taskMap = new Map(NOTATION_TASKS.map((t) => [t.id, t]));
+  const rawLines = readFileSync(haikuUrl, "utf8")
+    .split("\n")
+    .filter((l) => l.trim() !== "");
+  const isTrialRecord = (v: unknown): v is TrialRecord =>
+    isRecord(v) &&
+    typeof v["taskId"] === "string" &&
+    (v["notation"] === "loominate" || v["notation"] === "liquid") &&
+    typeof v["model"] === "string" &&
+    typeof v["trial"] === "number" &&
+    Array.isArray(v["rounds"]);
+  const haikuRecords: TrialRecord[] = rawLines.map((l) => {
+    const parsed: unknown = JSON.parse(l);
+    if (!isTrialRecord(parsed)) throw new Error("Invalid TrialRecord in haiku.jsonl");
+    return parsed;
+  });
+
+  const systemPrompt = systemPromptFor("loominate");
+  const systemTokensO200k = countTokens(systemPrompt);
+  const outRecords: TrialRecord[] = [];
+  let totalCalls = 0;
+  let totalCost = 0;
+
+  for (const target of POSTHOC_INLINE_TARGETS) {
+    const orig = haikuRecords.find(
+      (r) => r.notation === "loominate" && r.taskId === target.taskId && r.trial === target.trial,
+    );
+    if (orig === undefined || orig.rounds[0] === undefined) {
+      throw new Error(`Missing original Haiku trial ${target.taskId} t${target.trial}`);
+    }
+    const task = taskMap.get(target.taskId);
+    if (task === undefined) throw new Error(`Unknown task ${target.taskId}`);
+
+    const origR1 = orig.rounds[0];
+    const reg1 = await checkPreRegistration(task, "loominate", origR1.template);
+    if (reg1.ok || reg1.stage !== "static") {
+      throw new Error(
+        `Expected new checker static error on ${target.taskId} t${target.trial} Round 1, got ok=${reg1.ok}`,
+      );
+    }
+
+    const rounds: RoundRecord[] = [
+      {
+        ...origR1,
+        feedback: `[${reg1.stage}] ${reg1.feedback}`,
+      },
+    ];
+    const messages: ApiMessage[] = [
+      { role: "user", content: origR1.prompt },
+      {
+        role: "assistant",
+        content: origR1.rawResponse.trim() === "" ? "(empty response)" : origR1.rawResponse,
+      },
+    ];
+    let prevTemplate = origR1.template;
+    let prevFeedback = reg1.feedback;
+    let resolvedModel = orig.model;
+
+    for (let round = 2; round <= 1 + MAX_REPAIR_ROUNDS; round++) {
+      totalCalls++;
+      if (totalCalls > POSTHOC_MAX_CALLS) {
+        throw new Error(`POSTHOC CALL LIMIT ABORT: exceeded ${POSTHOC_MAX_CALLS} calls`);
+      }
+      const prompt = buildRepairPrompt(task, "loominate", prevTemplate, prevFeedback, round - 1);
+      messages.push({ role: "user", content: prompt });
+      const o200kPromptTokens =
+        systemTokensO200k + messages.reduce((sum, m) => sum + countTokens(m.content), 0);
+      const label = `posthoc claude-haiku-5-5 ${task.id} loominate t${target.trial} r${round}`;
+      const response = await callMessagesApi(
+        "claude-haiku-5-5",
+        systemPrompt,
+        messages,
+        o200kPromptTokens,
+        label,
+      );
+      if (response.stopReason === "max_tokens") {
+        throw new Error(`POSTHOC MAX_TOKENS ABORT (${label}): stop_reason === "max_tokens"`);
+      }
+      resolvedModel = response.model;
+      totalCost += response.usage.costUsd;
+      const reg = await checkPreRegistration(task, "loominate", response.template);
+      const feedback = reg.ok ? null : `[${reg.stage}] ${reg.feedback}`;
+      rounds.push({
+        round,
+        id: response.id,
+        model: response.model,
+        maxTokens: MAX_TOKENS,
+        stopReason: response.stopReason,
+        retries: response.retries,
+        prompt,
+        rawResponse: response.rawResponse,
+        template: response.template,
+        feedback,
+        usage: response.usage,
+        o200kPromptTokens,
+        o200kOutputTokens: countTokens(response.template),
+        durationMs: response.durationMs,
+      });
+      if (reg.ok) break;
+      messages.push({
+        role: "assistant",
+        content: response.rawResponse.trim() === "" ? "(empty response)" : response.rawResponse,
+      });
+      prevTemplate = response.template;
+      prevFeedback = reg.feedback;
+    }
+
+    const finalRound = rounds.at(-1);
+    const score =
+      finalRound === undefined
+        ? { category: "static", reason: "empty" }
+        : await evaluateTemplate(task, "loominate", finalRound.template);
+    process.stderr.write(
+      `[posthoc] ${task.id} t${target.trial}: rounds=${rounds.length}, final=${score.category} (${score.reason})\n`,
+    );
+
+    outRecords.push({
+      protocolVersion: orig.protocolVersion,
+      taskId: orig.taskId,
+      notation: orig.notation,
+      modelAlias: orig.modelAlias,
+      model: resolvedModel,
+      trial: orig.trial,
+      timestamp: new Date().toISOString(),
+      rounds,
+    });
+  }
+
+  writeFileSync(outUrl, `${outRecords.map((r) => JSON.stringify(r)).join("\n")}\n`);
+  console.log(
+    `Post-hoc inline-content repair complete: ${outRecords.length} trials, ${totalCalls} API calls, $${totalCost.toFixed(5)} USD -> ${outUrl.pathname}`,
+  );
+};
+
 const parseFlag = (name: string): string | undefined => {
   const idx = process.argv.indexOf(name);
   return idx === -1 ? undefined : process.argv[idx + 1];
@@ -569,6 +714,11 @@ const run = async (): Promise<void> => {
 
   if (process.argv.includes("--pilot")) {
     await runPilot(models, concurrency);
+    return;
+  }
+
+  if (process.argv.includes("--posthoc-inline")) {
+    await runPosthocInline();
     return;
   }
 
