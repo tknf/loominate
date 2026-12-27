@@ -645,12 +645,14 @@ export const parseG = (source: string, base: BaseForm = "tree", file?: string): 
           !VOID_ELEMENTS.has(head.tag.toLowerCase()) &&
           (source[p] === '"' || source[p] === "=")
         ) {
-          report(
-            "syntax/foreign",
-            `Content after an element must be inside braces. Write \`${head.tag} { "Hello" }\` instead of \`${head.tag} "Hello"\`.`,
-            p,
-            inlineContentFix(pos, p),
-          );
+          const fix = inlineContentFix(pos, p);
+          const headText = source.slice(begin, pos);
+          const written = fix === undefined ? "" : source.slice(begin, fix.end);
+          const message =
+            fix !== undefined && !headText.includes("\n") && !written.includes("`")
+              ? `Content after an element must be inside braces. Write \`${headText}${fix.text}\` instead of \`${written}\`.`
+              : "Content after an element must be inside braces.";
+          report("syntax/foreign", message, p, fix);
         }
         nodes.push({ kind: "element", tag: head.tag, attrs: head.attrs, children, loc });
       }

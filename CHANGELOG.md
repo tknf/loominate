@@ -4,7 +4,7 @@
 
 ### Engine and Checker
 
-- Reported inline content (`"..."`, `"""..."""`, or `=expr`) written on the same line after a non-void HTML element without braces as `syntax/foreign`, with an unambiguous `fix` wrapping the content through end-of-line in `{ ... }` (omitted when `{` or `}` follows on the same line).
+- Reported inline content (`"..."`, `"""..."""`, or `=expr`) written on the same line after a non-void HTML element without braces as `syntax/foreign`, showing the author's element head and content alongside an unambiguous `fix` wrapping through end-of-line in `{ ... }` (falling back to a concise message without a `fix` when `{` or `}` follows on the same line).
 - Improved `filter/date-format` diagnostics for runs combining known `date` tokens (such as `DDTHH` or `MMDD`) to advise separating tokens with non-letter characters and splitting literal `T` across two `date` filters, instead of showing the unrelated `"Due: "` example.
 
 ## 0.1.2
